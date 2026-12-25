@@ -93,9 +93,49 @@ flutter format .
 
 ### Building a Release APK
 
-To build optimized, obfuscated release APKs split per ABI (`armeabi-v7a`, `arm64-v8a`, `x86_64`):
+Release builds are signed with `android/app-release-key.jks`, which is
+git-ignored and must be created once per machine. The Gradle config reads
+`KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` project properties and
+falls back to the development defaults (`flutter123` / `app-key`).
+
 ```bash
+# 1. Create the keystore (once). Keep it and its passwords safe: Android
+#    refuses to install an update signed with a different key.
+keytool -genkeypair -v -keystore android/app-release-key.jks \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias app-key
+
+# 2. Point Gradle at the SDKs (git-ignored).
+printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" \
+  > android/local.properties
+
+# 3. Verify before building.
+flutter pub get
+flutter analyze
+flutter test
+
+# 4. Build optimized, obfuscated release APKs split per ABI
+#    (armeabi-v7a, arm64-v8a, x86_64).
 flutter build apk --split-per-abi --release --obfuscate --split-debug-info=build/app/outputs/symbols
+```
+
+### Publishing a Release
+
+The in-app updater reads `update.json` from the default branch and downloads
+`AttendMate-v<version>.apk` from the matching GitHub release, so the asset name
+and the release tag must line up exactly.
+
+```bash
+# 1. Bump pubspec.yaml's version, then publish the same version in update.json.
+#    update.json is deliberately held back until the APK is actually released,
+#    so that in-app update checks never point at a missing download.
+
+# 2. Build, then rename the universal APK to the name the updater expects.
+flutter build apk --release
+cp build/app/outputs/flutter-apk/app-release.apk AttendMate-v2.4.0.apk
+
+# 3. Create the release with that asset attached.
+gh release create v2.4.0 --title "v2.4.0" \
+  --notes-file RELEASE_NOTES.md AttendMate-v2.4.0.apk
 ```
 
 ---
