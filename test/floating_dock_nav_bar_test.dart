@@ -182,6 +182,9 @@ void main() {
           ),
         ),
       );
+      // MaterialApp animates theme changes, so the dark palette only reaches the
+      // dock once the transition settles.
+      await tester.pumpAndSettle();
 
       pillContainer = tester.widget(
         find.descendant(

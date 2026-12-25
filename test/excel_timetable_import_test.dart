@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:attendmate/features/subject/subject_model.dart';
 import 'package:attendmate/utils/excel_timetable_parser.dart';
+import 'package:attendmate/utils/timetable_import_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

@@ -128,14 +128,7 @@ class ExcelTimetableParser {
     if (entry == null) return null;
 
     final content = entry.content;
-    if (content is Uint8List) {
-      return utf8.decode(content, allowMalformed: true);
-    }
-    if (content is List<int>) {
-      return utf8.decode(Uint8List.fromList(content), allowMalformed: true);
-    }
-
-    return null;
+    return utf8.decode(content, allowMalformed: true);
   }
 
   /// Maps lower-cased sheet name → the archive path of its worksheet part.
@@ -276,9 +269,9 @@ class ExcelTimetableParser {
       final buffer = StringBuffer();
       var found = false;
 
-      for (final is in cell.childElements) {
-        if (is.localName != 'is') continue;
-        for (final t in is.descendantElements) {
+      for (final isElement in cell.childElements) {
+        if (isElement.localName != 'is') continue;
+        for (final t in isElement.descendantElements) {
           if (t.localName != 't') continue;
           buffer.write(t.innerText);
           found = true;
