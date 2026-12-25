@@ -184,7 +184,7 @@ void main() {
           .standardSubjects
           .firstWhere((s) => s.acronym == 'NLP');
 
-      // "NLP\nDr.SMM – CR 57" -> room "CR 57"
+      // "NLP\nDr.SMM · CR 57" -> room "CR 57"
       expect(nlp.schedule.every((slot) => slot.room == 'CR 57'), isTrue);
     });
 

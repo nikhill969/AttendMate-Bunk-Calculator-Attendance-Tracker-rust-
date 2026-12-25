@@ -34,6 +34,17 @@ class ExcelTimetableParser {
     '\u2212', // minus sign
   ];
 
+  /// Separators between the teacher and the room on a lesson's second line.
+  /// The departmental workbooks use a middle dot (`Dr.SMM · CR 57`), while
+  /// hand-edited sheets tend to use a dash.
+  static const List<String> _teacherRoomSeparators = [
+    '\u00b7', // middle dot
+    '\u2022', // bullet
+    '\u2027', // hyphenation point
+    '\u30fb', // katakana middle dot
+    '\u2219', // bullet operator
+  ];
+
   static const Set<String> _breakLabels = {
     'LUNCH BREAK',
     'RECESS',
@@ -461,14 +472,9 @@ class ExcelTimetableParser {
     String? room;
 
     if (lines.length > 1) {
-      // Second line is "TEACHER – ROOM"; the workbook uses a dash separator,
-      // but tolerate a missing separator by treating the whole line as the room.
-      final normalized = _normalizeDashes(lines[1]);
-      final parts = normalized
-          .split('-')
-          .map((part) => part.trim())
-          .where((part) => part.isNotEmpty)
-          .toList();
+      // Second line is "TEACHER · ROOM" (or "TEACHER - ROOM"); tolerate a
+      // missing separator by treating the whole line as the room.
+      final parts = _splitTeacherRoom(lines[1]);
 
       if (parts.length >= 2) {
         teacherCode = parts.first;
@@ -494,6 +500,23 @@ class ExcelTimetableParser {
       result = result.replaceAll(dash, '-');
     }
     return result;
+  }
+
+  /// Splits a lesson's second line into `[teacher, room]`.
+  ///
+  /// Accepts either a middle-dot style separator (`Dr.SMM · CR 57`) or a dash
+  /// (`Dr.SMM - CR 57`). Returns a single element when no separator is present,
+  /// which the caller treats as a room-only line.
+  static List<String> _splitTeacherRoom(String value) {
+    var normalized = _normalizeDashes(value);
+    for (final separator in _teacherRoomSeparators) {
+      normalized = normalized.replaceAll(separator, '-');
+    }
+    return normalized
+        .split('-')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
   }
 
   // ---------------------------------------------------------------------------

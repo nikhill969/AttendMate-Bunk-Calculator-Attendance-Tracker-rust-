@@ -10,19 +10,19 @@
           "day": "friday",
           "start": "10:00",
           "end": "11:00",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "monday",
           "start": "12:45",
           "end": "13:45",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "wednesday",
           "start": "16:00",
           "end": "17:00",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         }
       ]
     },
@@ -34,7 +34,7 @@
           "day": "monday",
           "start": "10:00",
           "end": "11:00",
-          "room": "SDP · Lab 3"
+          "room": "Lab 3"
         }
       ]
     },
@@ -58,25 +58,25 @@
           "day": "wednesday",
           "start": "11:00",
           "end": "12:00",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "thursday",
           "start": "11:00",
           "end": "12:00",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "saturday",
           "start": "12:45",
           "end": "13:45",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "monday",
           "start": "16:00",
           "end": "17:00",
-          "room": "NNP · CR 57"
+          "room": "CR 57"
         }
       ]
     },
@@ -88,25 +88,25 @@
           "day": "friday",
           "start": "11:00",
           "end": "12:00",
-          "room": "ASP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "wednesday",
           "start": "15:00",
           "end": "16:00",
-          "room": "ASP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "thursday",
           "start": "16:00",
           "end": "17:00",
-          "room": "ASP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "saturday",
           "start": "16:00",
           "end": "17:00",
-          "room": "ASP · CR 57"
+          "room": "CR 57"
         }
       ]
     },
@@ -118,19 +118,19 @@
           "day": "saturday",
           "start": "10:00",
           "end": "11:00",
-          "room": "KTS · Lab 1"
+          "room": "Lab 1"
         },
         {
           "day": "wednesday",
           "start": "12:45",
           "end": "13:45",
-          "room": "KTS · Lab 1"
+          "room": "Lab 1"
         },
         {
           "day": "thursday",
           "start": "12:45",
           "end": "13:45",
-          "room": "KTS · Lab 1"
+          "room": "Lab 1"
         }
       ]
     },
@@ -142,25 +142,25 @@
           "day": "tuesday",
           "start": "10:00",
           "end": "11:00",
-          "room": "Dr.SMM · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "thursday",
           "start": "10:00",
           "end": "11:00",
-          "room": "Dr.SMM · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "saturday",
           "start": "13:45",
           "end": "14:45",
-          "room": "Dr.SMM · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "friday",
           "start": "16:00",
           "end": "17:00",
-          "room": "Dr.SMM · CR 57"
+          "room": "CR 57"
         }
       ]
     },
@@ -172,25 +172,25 @@
           "day": "tuesday",
           "start": "12:45",
           "end": "13:45",
-          "room": "AVL · Lab 6"
+          "room": "Lab 6"
         },
         {
           "day": "monday",
           "start": "13:45",
           "end": "14:45",
-          "room": "Dr.ABP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "saturday",
           "start": "15:00",
           "end": "16:00",
-          "room": "Dr.ABP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "tuesday",
           "start": "16:00",
           "end": "17:00",
-          "room": "Dr.ABP · CR 57"
+          "room": "CR 57"
         }
       ]
     },
@@ -202,19 +202,19 @@
           "day": "wednesday",
           "start": "10:00",
           "end": "11:00",
-          "room": "Dr.PPP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "tuesday",
           "start": "11:00",
           "end": "12:00",
-          "room": "Dr.PPP · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "thursday",
           "start": "15:00",
           "end": "16:00",
-          "room": "Dr.PPP · CR 57"
+          "room": "CR 57"
         }
       ]
     },
@@ -226,19 +226,19 @@
           "day": "monday",
           "start": "15:00",
           "end": "16:00",
-          "room": "VDD · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "tuesday",
           "start": "15:00",
           "end": "16:00",
-          "room": "VDD · CR 57"
+          "room": "CR 57"
         },
         {
           "day": "friday",
           "start": "15:00",
           "end": "16:00",
-          "room": "VDD · CR 57"
+          "room": "CR 57"
         }
       ]
     }
