@@ -279,25 +279,25 @@ class _FloatingDockNavBarState extends State<FloatingDockNavBar>
                                   final scale = 1.0 + (0.08 * selectionProgress);
 
                                   return Expanded(
-                                    child: KeyedSubtree(
-                                      key: item.key,
-                                      child: Material(
-                                        color: Colors.transparent,
-                                        child: InkWell(
-                                          borderRadius: BorderRadius.circular(22.0),
-                                          splashColor: Colors.transparent,
-                                          highlightColor: Colors.transparent,
-                                          onTap: () {
-                                            HapticFeedback.selectionClick();
-                                            widget.onItemTapped(index);
-                                          },
-                                          child: Center(
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.center,
-                                              children: [
-                                                Transform.scale(
+                                    child: Material(
+                                      color: Colors.transparent,
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(22.0),
+                                        splashColor: Colors.transparent,
+                                        highlightColor: Colors.transparent,
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          widget.onItemTapped(index);
+                                        },
+                                        child: Center(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              KeyedSubtree(
+                                                key: item.key,
+                                                child: Transform.scale(
                                                   scale: scale,
                                                   child: Icon(
                                                     item.icon,
@@ -305,23 +305,23 @@ class _FloatingDockNavBarState extends State<FloatingDockNavBar>
                                                     color: itemColor,
                                                   ),
                                                 ),
-                                                const SizedBox(height: 2.0),
-                                                FittedBox(
-                                                  fit: BoxFit.scaleDown,
-                                                  child: Text(
-                                                    item.label,
-                                                    maxLines: 1,
-                                                    style: TextStyle(
-                                                      fontSize: 9.5,
-                                                      fontWeight: selectionProgress > 0.5
-                                                          ? FontWeight.w700
-                                                          : FontWeight.w500,
-                                                      color: itemColor,
-                                                    ),
+                                              ),
+                                              const SizedBox(height: 2.0),
+                                              FittedBox(
+                                                fit: BoxFit.scaleDown,
+                                                child: Text(
+                                                  item.label,
+                                                  maxLines: 1,
+                                                  style: TextStyle(
+                                                    fontSize: 9.5,
+                                                    fontWeight: selectionProgress > 0.5
+                                                        ? FontWeight.w700
+                                                        : FontWeight.w500,
+                                                    color: itemColor,
                                                   ),
                                                 ),
-                                              ],
-                                            ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),

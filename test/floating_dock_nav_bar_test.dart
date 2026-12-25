@@ -145,15 +145,16 @@ void main() {
     testWidgets('pill highlight has correct theme color (translucent black in light mode, translucent white in dark mode)', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
+          // The dock resolves its palette from the ambient Theme, so the light
+          // theme must be supplied here (a Theme below MaterialApp is not enough
+          // to guarantee a light brightness reaches the widget).
+          theme: ThemeData.light(),
           home: Scaffold(
-            bottomNavigationBar: Theme(
-              data: ThemeData.light(),
-              child: FloatingDockNavBar(
-                key: const Key('light_dock'),
-                selectedIndex: 0,
-                onItemTapped: (_) {},
-                items: testItems,
-              ),
+            bottomNavigationBar: FloatingDockNavBar(
+              key: const Key('light_dock'),
+              selectedIndex: 0,
+              onItemTapped: (_) {},
+              items: testItems,
             ),
           ),
         ),
@@ -170,15 +171,13 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          theme: ThemeData.dark(),
           home: Scaffold(
-            bottomNavigationBar: Theme(
-              data: ThemeData.dark(),
-              child: FloatingDockNavBar(
-                key: const Key('dark_dock'),
-                selectedIndex: 0,
-                onItemTapped: (_) {},
-                items: testItems,
-              ),
+            bottomNavigationBar: FloatingDockNavBar(
+              key: const Key('dark_dock'),
+              selectedIndex: 0,
+              onItemTapped: (_) {},
+              items: testItems,
             ),
           ),
         ),

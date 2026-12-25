@@ -53,9 +53,6 @@ Future<void> showAddExtraClassSheet({
     barrierColor: Theme.of(context).brightness == Brightness.dark
         ? Colors.white.withValues(alpha: 0.12)
         : null,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-    ),
     builder: (sheetContext) => _AddExtraClassSheet(date: date),
   );
 

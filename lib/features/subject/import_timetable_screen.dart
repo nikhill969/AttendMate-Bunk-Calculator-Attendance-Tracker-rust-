@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/semester_share_service.dart';
 import '../../utils/error_utils.dart';
+import '../../utils/excel_timetable_parser.dart';
 import '../../utils/responsive_scale.dart';
 import '../../utils/snackbar_utils.dart';
 import '../../utils/timetable_export_utils.dart';
@@ -121,37 +122,7 @@ class _ImportTimetableScreenState extends State<ImportTimetableScreen> {
       final usedColors = subjectProvider.subjects.map((s) => s.color).toSet();
       
       final pkg = TimetableImportUtils.parseInputToImportPackage(inputText, usedColors);
-
-      if (pkg.effectiveFrom != null) {
-        _effectiveFromDate = pkg.effectiveFrom!;
-        if (_importModeIndex == 2) {
-          _importModeIndex = 1;
-        }
-      }
-
-      final subjectsToPreview = <Subject>[...pkg.standardSubjects];
-
-      // If electives are present, prompt user for preference
-      if (pkg.hasElectives && mounted) {
-        final chosen = await ElectiveSelectionDialog.show(
-          context,
-          electiveSlots: pkg.electiveSlots,
-        );
-        if (chosen != null) {
-          subjectsToPreview.addAll(chosen);
-        }
-      }
-
-      final midSemesterChanges = _importModeIndex == 0
-          ? _buildMidSemesterChangePreview(subjectsToPreview)
-          : <_MidSemesterChangePreview>[];
-      
-      setState(() {
-        _importedSubjects = subjectsToPreview;
-        _importedSpecialClasses = pkg.specialClasses;
-        _midSemesterChanges = midSemesterChanges;
-        _errorMessage = null;
-      });
+      await _applyParsedPackageToPreview(pkg);
     } catch (e) {
       setState(() {
         _errorMessage = e.toString().replaceFirst('Exception: ', '');
@@ -160,6 +131,48 @@ class _ImportTimetableScreenState extends State<ImportTimetableScreen> {
         _midSemesterChanges = [];
       });
     }
+  }
+
+  /// Shared preview pipeline for every import source (text JSON/CSV and `.xlsx`).
+  ///
+  /// Keeps a single place where the parsed package is turned into on-screen
+  /// state, so all formats behave identically (effective-date handling, the
+  /// elective prompt and the mid-semester diff preview).
+  Future<void> _applyParsedPackageToPreview(
+    ParsedTimetableImportPackage pkg,
+  ) async {
+    if (pkg.effectiveFrom != null) {
+      _effectiveFromDate = pkg.effectiveFrom!;
+      if (_importModeIndex == 2) {
+        _importModeIndex = 1;
+      }
+    }
+
+    final subjectsToPreview = <Subject>[...pkg.standardSubjects];
+
+    // If electives are present, prompt user for preference
+    if (pkg.hasElectives && mounted) {
+      final chosen = await ElectiveSelectionDialog.show(
+        context,
+        electiveSlots: pkg.electiveSlots,
+      );
+      if (chosen != null) {
+        subjectsToPreview.addAll(chosen);
+      }
+    }
+
+    final midSemesterChanges = _importModeIndex == 0
+        ? _buildMidSemesterChangePreview(subjectsToPreview)
+        : <_MidSemesterChangePreview>[];
+
+    if (!mounted) return;
+
+    setState(() {
+      _importedSubjects = subjectsToPreview;
+      _importedSpecialClasses = pkg.specialClasses;
+      _midSemesterChanges = midSemesterChanges;
+      _errorMessage = null;
+    });
   }
 
   Future<void> _importSubjects() async {
@@ -551,17 +564,44 @@ class _ImportTimetableScreenState extends State<ImportTimetableScreen> {
         throw Exception('Selected file is empty or unreadable.');
       }
 
-      final content = _decodeImportFileBytes(bytes);
-
       final fileNameLower = fileName.toLowerCase();
-      final isSupported = fileNameLower.endsWith('.json') || fileNameLower.endsWith('.csv');
+      final isExcel = fileNameLower.endsWith('.xlsx');
+      final isSupported = fileNameLower.endsWith('.json') ||
+          fileNameLower.endsWith('.csv') ||
+          isExcel;
       if (!isSupported) {
-        throw Exception('Only .json and .csv files are supported.');
+        throw Exception('Only .json, .csv and .xlsx files are supported.');
       }
 
       if (!mounted) {
         return;
       }
+
+      // Excel workbooks are binary: parse them straight from bytes through the
+      // shared preview pipeline instead of the text path below.
+      if (isExcel) {
+        final subjectProvider =
+            Provider.of<SubjectProvider>(context, listen: false);
+        final usedColors = subjectProvider.subjects.map((s) => s.color).toSet();
+
+        final pkg = ExcelTimetableParser.parseXlsxBytes(bytes, usedColors);
+        await _applyParsedPackageToPreview(pkg);
+
+        if (!mounted) {
+          return;
+        }
+
+        ScaffoldMessenger.of(context).showReplacingSnackBar(
+          SnackBar(
+            content: Text('Loaded file: $fileName'),
+            backgroundColor: Colors.green,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        return;
+      }
+
+      final content = _decodeImportFileBytes(bytes);
 
       try {
         final decoded = jsonDecode(content);

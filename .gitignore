@@ -72,3 +72,12 @@ android/local.properties
 # Android credentials documentation & SHA fingerprints
 ANDROID_CREDENTIALS.md
 
+# Internal working notes & audit reports (not intended for publication)
+/notes/
+DEPENDENCY_MAP.md
+MIGRATION_CANDIDATES.md
+MIGRATION_ROADMAP.md
+RUST_MIGRATION_ROI.md
+EXCEL_IMPORT_SPEC.md
+UI_AUDIT_REPORT.md
+

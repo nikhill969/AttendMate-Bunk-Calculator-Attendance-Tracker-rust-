@@ -138,6 +138,9 @@ class AttendmateStoragePlugin :
                             "application/csv",
                             "text/comma-separated-values",
                             "text/plain",
+                            // Excel workbooks (timetable import).
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "application/vnd.ms-excel",
                             "*/*"
                         )
                     )

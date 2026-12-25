@@ -37,6 +37,7 @@ import '../../models/github_discussion_model.dart';
 import '../../services/github_discussions_service.dart';
 import '../settings/discussion_detail_screen.dart';
 import 'todays_schedule.dart';
+import 'floating_dock_nav_bar.dart';
 import 'update_dialog.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -128,9 +129,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   barrierColor: Theme.of(context).brightness == Brightness.dark
                       ? Colors.white.withValues(alpha: 0.12)
                       : null,
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                  ),
                   builder: (ctx) => WhatIfCalculatorSheet(
                     subjects: subjectProvider.subjects,
                     recordsBySubject: recordsBySubject,
@@ -804,32 +802,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ],
         ),
-        bottomNavigationBar: BottomNavigationBar(
-          items: <BottomNavigationBarItem>[
-            BottomNavigationBarItem(
-              icon: KeyedSubtree(key: _todayTabKey, child: const Icon(Icons.today)),
+        bottomNavigationBar: FloatingDockNavBar(
+          selectedIndex: _selectedIndex,
+          onItemTapped: _onItemTapped,
+          items: <FloatingDockItem>[
+            FloatingDockItem(
+              key: _todayTabKey,
+              icon: Icons.today,
               label: 'Today',
             ),
-            BottomNavigationBarItem(
-              icon: KeyedSubtree(key: _subjectTabKey, child: const Icon(Icons.subject)),
+            FloatingDockItem(
+              key: _subjectTabKey,
+              icon: Icons.subject,
               label: 'Subjects',
             ),
-            BottomNavigationBarItem(
-              icon: KeyedSubtree(key: _semesterTabKey, child: const Icon(Icons.school)),
+            FloatingDockItem(
+              key: _semesterTabKey,
+              icon: Icons.school,
               label: 'Semester',
             ),
-            BottomNavigationBarItem(
-              icon: KeyedSubtree(key: _bunkTabKey, child: const Icon(Icons.calculate)),
+            FloatingDockItem(
+              key: _bunkTabKey,
+              icon: Icons.calculate,
               label: 'Bunk Meter',
             ),
-            BottomNavigationBarItem(
-              icon: KeyedSubtree(key: _moreTabKey, child: const Icon(Icons.more_horiz)),
+            FloatingDockItem(
+              key: _moreTabKey,
+              icon: Icons.more_horiz,
               label: 'More',
             ),
           ],
-          currentIndex: _selectedIndex,
-          onTap: _onItemTapped,
-          type: BottomNavigationBarType.fixed, // Ensures all labels are visible
         ),
         floatingActionButton: _selectedIndex == 1 && isSemesterSet && !hasSemesterEnded
             ? FloatingActionButton(

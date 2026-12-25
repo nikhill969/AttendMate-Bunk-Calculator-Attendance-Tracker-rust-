@@ -253,9 +253,6 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                         barrierColor: Theme.of(context).brightness == Brightness.dark
                             ? Colors.white.withValues(alpha: 0.12)
                             : null,
-                        shape: const RoundedRectangleBorder(
-                          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                        ),
                         sheetAnimationStyle: AnimationStyle(
                           duration: const Duration(milliseconds: 300),
                           reverseDuration: const Duration(milliseconds: 250),

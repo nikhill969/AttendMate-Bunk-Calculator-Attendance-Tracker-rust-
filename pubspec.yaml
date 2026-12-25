@@ -40,6 +40,9 @@ dependencies:
   path: ^1.9.0
   intl: ^0.20.3
   uuid: ^4.5.3
+  # Already present transitively; promoted to direct deps for .xlsx timetable import.
+  archive: ^4.0.9
+  xml: ^7.0.1
   flutter_local_notifications: ^22.0.1
   flutter_timezone: ^5.1.0
   timezone: ^0.11.0
