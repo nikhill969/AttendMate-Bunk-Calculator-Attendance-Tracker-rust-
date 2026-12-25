@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         Have a question about how AttendMate works or need guidance on setting up features like Geofencing or Notifications? 
-        Please check the project [README](https://github.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/blob/main/git_public/README.md) and documentation first!
+        Please check the project [README](https://github.com/nikhill969/AttendMate-Bunk-Calculator-Attendance-Tracker-rust-/blob/main/git_public/README.md) and documentation first!
 
   - type: textarea
     id: question-summary

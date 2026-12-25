@@ -60,7 +60,7 @@ class _MoreScreenState extends State<MoreScreen> {
   bool? _isBatteryOptimizationIgnoring;
 
   static const String _issuesUrl =
-      'https://github.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/issues';
+      'https://github.com/nikhill969/AttendMate-Bunk-Calculator-Attendance-Tracker-rust-/issues';
   static final String _repoUrl = _issuesUrl.replaceFirst('/issues', '');
   static const String _moreAppsUrl = 'https://ytfl.github.io/';
 

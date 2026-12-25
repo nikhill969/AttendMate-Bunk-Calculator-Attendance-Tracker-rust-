@@ -9,7 +9,7 @@ import 'url_launcher_utils.dart';
 
 class GitHubIssueHelper {
   static const String repoIssuesUrl =
-      'https://github.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/issues/new';
+      'https://github.com/nikhill969/AttendMate-Bunk-Calculator-Attendance-Tracker-rust-/issues/new';
 
   /// Format and open a new GitHub Issue with details from a log entry or error.
   static Future<void> createIssueFromLog({

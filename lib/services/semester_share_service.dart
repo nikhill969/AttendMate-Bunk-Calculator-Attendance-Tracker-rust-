@@ -132,7 +132,7 @@ class SemesterShareService {
   /// Share AttendMate app with others via native share sheet or clipboard fallback
   Future<void> shareAppWithOthers(BuildContext context) async {
     const shareText =
-        'Check out AttendMate - the smart, open-source attendance tracking & timetable planner for students!\n\nDownload: https://github.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker';
+        'Check out AttendMate - the smart, open-source attendance tracking & timetable planner for students!\n\nDownload: https://github.com/nikhill969/AttendMate-Bunk-Calculator-Attendance-Tracker-rust-';
     bool sharedNatively = false;
     try {
       sharedNatively = await _fileChannel.invokeMethod<bool>('shareText', {

@@ -10,8 +10,8 @@ class GitHubDiscussionsService {
   factory GitHubDiscussionsService() => _instance;
   GitHubDiscussionsService._internal();
 
-  static const String repoOwner = 'YTFL';
-  static const String repoName = 'AttendMate-Bunk-Calculator-Attendance-Tracker';
+  static const String repoOwner = 'nikhill969';
+  static const String repoName = 'AttendMate-Bunk-Calculator-Attendance-Tracker-rust-';
   static const String discussionsUrl = 'https://github.com/$repoOwner/$repoName/discussions';
   static const String discussionsAtomUrl = 'https://github.com/$repoOwner/$repoName/discussions.atom';
   static const String announcementsAtomUrl = 'https://github.com/$repoOwner/$repoName/discussions/categories/announcements.atom';

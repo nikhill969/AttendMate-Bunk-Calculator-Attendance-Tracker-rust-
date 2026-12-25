@@ -26,9 +26,19 @@ class UpdateService {
   final DatabaseService _dbService = DatabaseService();
   static const platform = MethodChannel('com.attendmate.app/update');
 
+  // GitHub repository that hosts releases and update.json
+  static const String repoOwner = 'nikhill969';
+  static const String repoName = 'AttendMate-Bunk-Calculator-Attendance-Tracker-rust-';
+  static const String repoBranch = 'main';
+
+  static const String _repoSlug = '$repoOwner/$repoName';
+
   // GitHub raw URL for update.json
   static const String updateJsonUrl =
-      'https://raw.githubusercontent.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/main/update.json';
+      'https://raw.githubusercontent.com/$_repoSlug/$repoBranch/update.json';
+
+  /// Release asset name expected on GitHub Releases for a given version.
+  static String apkAssetName(String version) => 'AttendMate-v$version.apk';
 
   // Reminder period: 24 hours
   static const Duration reminderPeriod = Duration(hours: 24);
@@ -109,7 +119,7 @@ class UpdateService {
   Future<String> fetchReleaseNotes(String version) async {
     try {
       final releaseUrl =
-          'https://api.github.com/repos/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/releases/tags/v$version';
+          'https://api.github.com/repos/$_repoSlug/releases/tags/v$version';
       
       final response = await http.get(Uri.parse(releaseUrl)).timeout(
         const Duration(seconds: 10),
@@ -220,8 +230,8 @@ class UpdateService {
   /// Fetch latest release from GitHub for simulation in Developer Options
   Future<AppUpdate> fetchLatestReleaseForSimulation() async {
     try {
-      const latestReleaseUrl =
-          'https://api.github.com/repos/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/releases/latest';
+      final latestReleaseUrl =
+          'https://api.github.com/repos/$_repoSlug/releases/latest';
 
       final response = await http.get(Uri.parse(latestReleaseUrl)).timeout(
         const Duration(seconds: 10),
@@ -257,8 +267,8 @@ class UpdateService {
   /// Fetch the published date of the latest GitHub release
   Future<DateTime?> fetchLatestReleaseDate() async {
     try {
-      const latestReleaseUrl =
-          'https://api.github.com/repos/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/releases/latest';
+      final latestReleaseUrl =
+          'https://api.github.com/repos/$_repoSlug/releases/latest';
 
       final response = await http.get(Uri.parse(latestReleaseUrl)).timeout(
         const Duration(seconds: 10),
@@ -281,14 +291,14 @@ class UpdateService {
   }
 
   /// Download APK file from GitHub releases
-  /// URL pattern: https://github.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/releases/download/v{version}/AttendMate-v{version}.apk
+  /// URL pattern: https://github.com/$_repoSlug/releases/download/v{version}/AttendMate-v{version}.apk
   Future<File?> downloadAPK(
     String remoteVersion, {
     void Function(double progress)? onProgress,
   }) async {
     try {
       final apkUrl =
-          'https://github.com/YTFL/AttendMate-Bunk-Calculator-Attendance-Tracker/releases/download/v$remoteVersion/AttendMate-v$remoteVersion.apk';
+          'https://github.com/$_repoSlug/releases/download/v$remoteVersion/${apkAssetName(remoteVersion)}';
 
       final client = http.Client();
       final request = http.Request('GET', Uri.parse(apkUrl));
