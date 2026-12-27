@@ -159,12 +159,18 @@ class ProjectedAttendanceCalculator {
           final dateKeyNoSlot = '${curDate.year}-${curDate.month}-${curDate.day}';
           final explicitStatus = recordLookup[dateKeyWithSlot] ?? recordLookup[dateKeyNoSlot];
 
+          // Sunday is an automatic excluded day unless explicitly marked.
+          if (explicitStatus == null && curDate.weekday == DateTime.sunday) {
+            continue;
+          }
+
           if (explicitStatus != null) {
             // Explicitly marked by user
             if (explicitStatus == AttendanceStatus.attended) {
               attended++;
               held++;
-            } else if (explicitStatus == AttendanceStatus.absent) {
+            } else if (explicitStatus == AttendanceStatus.absent ||
+                explicitStatus == AttendanceStatus.plannedAbsent) {
               held++;
               final isCovered = leavesForHorizon.any((leave) =>
                 slotStart.isBefore(leave.endDate) && slotEnd.isAfter(leave.startDate));
@@ -297,11 +303,17 @@ class ProjectedAttendanceCalculator {
             final dateKeyNoSlot = '${curDate.year}-${curDate.month}-${curDate.day}';
             final explicitStatus = recordLookup[dateKeyWithSlot] ?? recordLookup[dateKeyNoSlot];
 
+            // Sunday is an automatic excluded day unless explicitly marked.
+            if (explicitStatus == null && curDate.weekday == DateTime.sunday) {
+              continue;
+            }
+
             if (explicitStatus != null) {
               if (explicitStatus == AttendanceStatus.attended) {
                 subjectAttended++;
                 subjectHeld++;
-              } else if (explicitStatus == AttendanceStatus.absent) {
+              } else if (explicitStatus == AttendanceStatus.absent ||
+                  explicitStatus == AttendanceStatus.plannedAbsent) {
                 subjectHeld++;
                 final isCovered = subjectLeaves.any((leave) =>
                   slotStart.isBefore(leave.endDate) && slotEnd.isAfter(leave.startDate));
@@ -377,6 +389,7 @@ class ProjectedAttendanceCalculator {
       for (final subject in subjects) {
         for (final slot in subject.schedule) {
           if (slot.occursOnDate(curDate)) {
+            if (curDate.weekday == DateTime.sunday) continue;
             final slotStart = DateTime(curDate.year, curDate.month, curDate.day, slot.startTime.hour, slot.startTime.minute);
             if (slotStart.isAfter(leaveEndDate)) {
               remainingAfterLeave++;

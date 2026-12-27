@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'features/attendance/attendance_model.dart';
+import 'features/attendance/attendance_status_style.dart';
 import 'features/attendance/attendance_provider.dart';
 import 'features/home/home_screen.dart';
 import 'features/semester/semester_provider.dart';
@@ -29,6 +30,7 @@ import 'services/live_timetable_sync_service.dart';
 import 'services/system_calendar_service.dart';
 import 'services/google_auth_service.dart';
 import 'utils/github_issue_helper.dart';
+import 'utils/liquid_glass.dart';
 import 'features/settings/diagnostics_log_screen.dart';
 
 
@@ -280,6 +282,14 @@ Future<void> _performGeofenceCheck(
 
     // 25m radius — accounts for room-level proximity
     if (distance <= 25.0) {
+      // Sunday is an automatic holiday unless an explicit record exists.
+      if (date.weekday == DateTime.sunday) {
+        await db.logAppEvent(
+          tag: 'Geofence',
+          message: 'Sunday is an automatic holiday. Skipping auto-marking.',
+        );
+        return;
+      }
       final records = await db.loadAttendance();
       final normDate = DateTime(date.year, date.month, date.day);
 
@@ -289,7 +299,7 @@ Future<void> _performGeofenceCheck(
       ).toList();
 
       final isDayHoliday = recordsForDay.isNotEmpty &&
-          recordsForDay.every((r) => r.status == AttendanceStatus.cancelled);
+          recordsForDay.every((r) => r.status.isExcludedFromAttendance);
 
       final subjectRecords = recordsForDay.where((r) => r.subjectId == subjectId).toList();
       final cleanSlotKey = slotKey ?? '';
@@ -302,8 +312,8 @@ Future<void> _performGeofenceCheck(
         return isSlotMatch && (
             r.status == AttendanceStatus.attended ||
             r.status == AttendanceStatus.absent ||
-            r.status == AttendanceStatus.cancelled ||
-            r.status == AttendanceStatus.plannedAbsent
+            r.status == AttendanceStatus.plannedAbsent ||
+            r.status.isExcludedFromAttendance
         );
       });
 
@@ -870,15 +880,21 @@ class MyApp extends StatelessWidget {
         surfaceTintColor: Colors.transparent,
         elevation: 6,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(GlassTokens.radiusLg),
+          // Glass ground edge + specular rim, matching GlassSurface's
+          // tinted tier so dialogs read as the same material as cards.
+          side: BorderSide(color: GlassTheme.light.border, width: 0.9),
         ),
       ),
       bottomSheetTheme: const BottomSheetThemeData(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(GlassTokens.radiusLg),
+          ),
         ),
+        showDragHandle: true,
       ),
       datePickerTheme: DatePickerThemeData(
         backgroundColor: Colors.white,
@@ -976,8 +992,8 @@ class MyApp extends StatelessWidget {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.2), width: 1.5),
+          borderRadius: BorderRadius.circular(GlassTokens.radiusLg),
+          side: BorderSide(color: GlassTheme.dark.border, width: 0.9),
         ),
         barrierColor: Colors.white.withValues(alpha: 0.12),
       ),
@@ -985,7 +1001,9 @@ class MyApp extends StatelessWidget {
         backgroundColor: Colors.black,
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(GlassTokens.radiusLg),
+          ),
         ),
       ),
       datePickerTheme: DatePickerThemeData(

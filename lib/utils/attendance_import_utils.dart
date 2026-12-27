@@ -250,6 +250,24 @@ Rules to follow:
     if (s == 'cancelled' || s == 'canceled' || s == 'holiday' || s == 'c' || s == 'h') {
       return AttendanceStatus.cancelled;
     }
+    if (s == 'preparation leave' || s == 'prep leave' || s == 'preparation' || s == 'pl') {
+      return AttendanceStatus.preparationLeave;
+    }
+    if (s == 'sunday' || s == 'sun') {
+      return AttendanceStatus.sunday;
+    }
+    if (s == 'mid-semester exam' || s == 'mid semester exam' || s == 'mid-sem' || s == 'midsem' || s == 'mid sem') {
+      return AttendanceStatus.midSemesterExam;
+    }
+    if (s == 'end-semester exam' || s == 'end semester exam' || s == 'end-sem' || s == 'endsem' || s == 'end sem') {
+      return AttendanceStatus.endSemesterExam;
+    }
+    if (s == 'lab poe exam' || s == 'lab poe' || s == 'poe') {
+      return AttendanceStatus.labPoeExam;
+    }
+    if (s == 'planned absent' || s == 'planned absent (legacy)') {
+      return AttendanceStatus.plannedAbsent;
+    }
     return null;
   }
 

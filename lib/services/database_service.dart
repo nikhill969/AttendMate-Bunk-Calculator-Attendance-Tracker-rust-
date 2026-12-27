@@ -417,6 +417,7 @@ class DatabaseService {
           slotKey: map['slotKey'] as String?,
           status: AttendanceStatus.values.firstWhere(
             (e) => e.toString().split('.').last == map['status'],
+            orElse: () => AttendanceStatus.absent,
           ),
         );
       }).toList();
@@ -809,6 +810,32 @@ class DatabaseService {
       await BackupService().notifyDataChanged();
     } catch (e) {
       debugPrint('DatabaseService deleteAttendanceForSubjectFromDate error: $e');
+      rethrow;
+    }
+  }
+
+  /// Delete all attendance records for a subject on dates in [startDate, endDate].
+  Future<void> deleteAttendanceForSubjectInRange(
+    String subjectId,
+    DateTime startDate,
+    DateTime endDate,
+  ) async {
+    try {
+      final db = _getDb();
+      final normalizedStart = DateTime(startDate.year, startDate.month, startDate.day);
+      final exclusiveEnd = DateTime(endDate.year, endDate.month, endDate.day + 1);
+      await db.delete(
+        'attendance',
+        where: 'subjectId = ? AND date >= ? AND date < ?',
+        whereArgs: [
+          subjectId,
+          normalizedStart.toIso8601String(),
+          exclusiveEnd.toIso8601String(),
+        ],
+      );
+      await BackupService().notifyDataChanged();
+    } catch (e) {
+      debugPrint('DatabaseService deleteAttendanceForSubjectInRange error: $e');
       rethrow;
     }
   }

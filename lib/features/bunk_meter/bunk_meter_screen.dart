@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../utils/attendance_math.dart';
 import '../../utils/responsive_scale.dart';
+import '../../utils/liquid_glass.dart';
 import '../attendance/attendance_model.dart';
+import '../attendance/attendance_calculator.dart';
 import '../attendance/attendance_provider.dart';
 import '../subject/subject_model.dart';
 import '../subject/subject_provider.dart';
-import '../semester/semester_model.dart';
 import '../semester/semester_provider.dart';
 import '../../utils/string_extension.dart';
 import '../../services/database_service.dart';
@@ -33,25 +32,11 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
   String _searchQuery = '';
   final Set<String> _expandedSubjectIds = <String>{};
   List<PlannedLeave> _plannedLeaves = [];
-  bool _considerFutureMarked = false;
 
   @override
   void initState() {
     super.initState();
     _loadPlannedLeaves();
-    _loadConsiderFutureMarked();
-  }
-
-  Future<void> _loadConsiderFutureMarked() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final val = prefs.getBool('bunk_calc_consider_future_marked') ?? false;
-      if (mounted) {
-        setState(() {
-          _considerFutureMarked = val;
-        });
-      }
-    } catch (_) {}
   }
 
   Future<void> _loadPlannedLeaves() async {
@@ -72,8 +57,14 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
   @override
   Widget build(BuildContext context) {
     final rs = context.rs;
-    final tutorialController = Provider.of<TutorialController>(context, listen: false);
-    tutorialController.registerKey('appbar_bunk_calculator', _bunkCalculatorKey);
+    final tutorialController = Provider.of<TutorialController>(
+      context,
+      listen: false,
+    );
+    tutorialController.registerKey(
+      'appbar_bunk_calculator',
+      _bunkCalculatorKey,
+    );
     tutorialController.registerKey('appbar_leave_planner', _leavePlannerKey);
 
     // By using Provider.of, this widget will rebuild when SubjectProvider notifies its listeners
@@ -90,18 +81,26 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
     // Check if the semester has started yet
     if (!semesterProvider.hasSemesterStarted) {
       final startDate = semester.startDate;
-      final formattedDate = '${startDate.day}/${startDate.month}/${startDate.year}';
+      final formattedDate =
+          '${startDate.day}/${startDate.month}/${startDate.year}';
       return Center(
         child: Padding(
           padding: rs.insetsAll(16),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.pending_actions, size: rs.scale(50), color: Colors.blue),
+              Icon(
+                Icons.pending_actions,
+                size: rs.scale(50),
+                color: Colors.blue,
+              ),
               SizedBox(height: rs.height(16)),
               Text(
                 'Semester Yet to Begin',
-                style: TextStyle(fontSize: rs.font(22), fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: rs.font(22),
+                  fontWeight: FontWeight.bold,
+                ),
                 textAlign: TextAlign.center,
               ),
               SizedBox(height: rs.height(8)),
@@ -117,7 +116,9 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                 onPressed: () {
                   Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (context) => const CalendarScreen()),
+                    MaterialPageRoute(
+                      builder: (context) => const CalendarScreen(),
+                    ),
                   );
                 },
               ),
@@ -126,7 +127,7 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
         ),
       );
     }
-    
+
     // Show info banner if semester has ended
     final bool semesterEnded = semesterProvider.hasSemesterEnded;
 
@@ -135,8 +136,11 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
     }
 
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day); // Normalize to midnight
-    final endDate = today.isAfter(semester.endDate) ? semester.endDate : today;
+    final today = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ); // Normalize to midnight
 
     // Pre-group/index all attendance records by subjectId to avoid O(S * R) scans
     final Map<String, List<Attendance>> recordsBySubject = {};
@@ -144,25 +148,23 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
       recordsBySubject.putIfAbsent(record.subjectId, () => []).add(record);
     }
 
-    // Precompute snapshots for all subjects to avoid O(N log N) recalculation during sorting
-    // and redundant calculations in ListView.builder.
-    final Map<String, _SubjectAttendanceSnapshot> snapshots = {
+    // One shared, time-aware 75% evaluation per subject drives every metric,
+    // status message and the sort order on this screen. Future Present/Absent
+    // records are fixed decisions, unmarked past lectures count as bunked and
+    // Sundays, holidays, preparation leave and exam days are excluded.
+    final Map<String, AttendanceEvaluation> evaluations = {
       for (final subject in subjects)
-        subject.id: _buildAttendanceSnapshot(
+        subject.id: AttendanceCalculator.evaluateSubject(
           subject: subject,
-          subjectRecords: recordsBySubject[subject.id] ?? const [],
+          attendanceRecords: attendanceProvider.attendanceRecords,
           semester: semester,
-          endDate: endDate,
-          considerFutureMarked: _considerFutureMarked,
-        )
+          now: now,
+          targetPercentage: 75,
+        ),
     };
 
-    // Sort subjects: ones that need attendance first, then alphabetically
-    final sortedSubjects = _getSortedSubjects(
-      subjects,
-      snapshots,
-      semester,
-    );
+    // Sort subjects: ones below the 75% goal first, then alphabetically
+    final sortedSubjects = _getSortedSubjects(subjects, evaluations);
 
     // Filter subjects based on search query
     final filteredSubjects = _searchQuery.isEmpty
@@ -184,12 +186,19 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
             ),
             child: Row(
               children: [
-                Icon(Icons.info_outline, color: Colors.blue, size: rs.scale(20)),
+                Icon(
+                  Icons.info_outline,
+                  color: Colors.blue,
+                  size: rs.scale(20),
+                ),
                 SizedBox(width: rs.width(8)),
                 Expanded(
                   child: Text(
                     'Semester ended on ${semester.endDate.day}/${semester.endDate.month}/${semester.endDate.year}. Showing final attendance data.',
-                    style: TextStyle(color: Colors.blue.shade700, fontWeight: FontWeight.w500),
+                    style: TextStyle(
+                      color: Colors.blue.shade700,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],
@@ -241,16 +250,32 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                         borderRadius: BorderRadius.circular(rs.scale(10)),
                       ),
                     ),
-                    icon: Icon(Icons.calculate_outlined, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.black87, size: 18),
-                    label: Text('Bunk Calculator', style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.black87)),
+                    icon: Icon(
+                      Icons.calculate_outlined,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white
+                          : Colors.black87,
+                      size: 18,
+                    ),
+                    label: Text(
+                      'Bunk Calculator',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white
+                            : Colors.black87,
+                      ),
+                    ),
                     onPressed: () async {
-                      if (tutorialController.isActive && tutorialController.currentStepIndex == 20) {
+                      if (tutorialController.isActive &&
+                          tutorialController.currentStepIndex == 20) {
                         tutorialController.nextStep();
                       }
                       await showModalBottomSheet(
                         context: context,
                         isScrollControlled: true,
-                        barrierColor: Theme.of(context).brightness == Brightness.dark
+                        barrierColor:
+                            Theme.of(context).brightness == Brightness.dark
                             ? Colors.white.withValues(alpha: 0.12)
                             : null,
                         sheetAnimationStyle: AnimationStyle(
@@ -265,7 +290,6 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                           semester: semester,
                         ),
                       );
-                      _loadConsiderFutureMarked();
                     },
                   ),
                 ),
@@ -281,15 +305,32 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                         borderRadius: BorderRadius.circular(rs.scale(10)),
                       ),
                     ),
-                    icon: Icon(Icons.event_available_outlined, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.black87, size: 18),
-                    label: Text('Leave Planner', style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.black87)),
+                    icon: Icon(
+                      Icons.event_available_outlined,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white
+                          : Colors.black87,
+                      size: 18,
+                    ),
+                    label: Text(
+                      'Leave Planner',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white
+                            : Colors.black87,
+                      ),
+                    ),
                     onPressed: () async {
-                      if (tutorialController.isActive && tutorialController.currentStepIndex == 22) {
+                      if (tutorialController.isActive &&
+                          tutorialController.currentStepIndex == 22) {
                         tutorialController.nextStep();
                       }
                       await Navigator.push(
                         context,
-                        MaterialPageRoute(builder: (context) => const LeavePlannerScreen()),
+                        MaterialPageRoute(
+                          builder: (context) => const LeavePlannerScreen(),
+                        ),
                       );
                       _loadPlannedLeaves();
                     },
@@ -318,16 +359,26 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.search_off, size: rs.scale(64), color: Colors.grey.shade400),
+                      Icon(
+                        Icons.search_off,
+                        size: rs.scale(64),
+                        color: Colors.grey.shade400,
+                      ),
                       SizedBox(height: rs.height(16)),
                       Text(
                         'No classes found',
-                        style: TextStyle(fontSize: rs.font(18), color: Colors.grey.shade600),
+                        style: TextStyle(
+                          fontSize: rs.font(18),
+                          color: Colors.grey.shade600,
+                        ),
                       ),
                       SizedBox(height: rs.height(8)),
                       Text(
                         'Try a different search term',
-                        style: TextStyle(fontSize: rs.font(14), color: Colors.grey.shade500),
+                        style: TextStyle(
+                          fontSize: rs.font(14),
+                          color: Colors.grey.shade500,
+                        ),
                       ),
                     ],
                   ),
@@ -337,100 +388,22 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                   itemCount: filteredSubjects.length,
                   itemBuilder: (context, index) {
                     final subject = filteredSubjects[index];
-                    final snapshot = snapshots[subject.id]!;
+                    final evaluation = evaluations[subject.id]!;
                     final isExpanded = _expandedSubjectIds.contains(subject.id);
 
-                    final subjectProjection = ProjectedAttendanceCalculator.calculateForSubject(
-                      subject: subject,
-                      attendanceRecords: attendanceProvider.attendanceRecords,
-                      semester: semester,
-                      plannedLeaves: _plannedLeaves,
-                    );
-
-                    final classesHeldSoFar = snapshot.classesHeldSoFar;
-                    final attendedClasses = snapshot.attendedClasses;
-                    final absentClasses = snapshot.absentClasses;
-                    final markedClasses = snapshot.markedClasses;
-                    final currentPercentage =
-                        (markedClasses == 0) ? 100.0 : (attendedClasses / markedClasses) * 100;
-
-                    // Calculate future bunking ability or required attendance
-                    String message;
-                    Color messageColor;
-                    String compactStatus;
-
-                    if (snapshot.totalClassesInWindow == 0 && snapshot.classesHeldSoFar == 0) {
-                      message = 'No classes scheduled for this subject in the semester.';
-                      compactStatus = 'No classes scheduled for this subject in the semester.';
-                      messageColor = Colors.grey;
-                    } else {
-                      final currentRatio = (markedClasses == 0)
-                          ? 1.0
-                          : (attendedClasses / markedClasses);
-
-                      final double targetPercentage = subject.targetAttendance / 100.0;
-
-                      int futureScheduled = snapshot.totalClassesInWindow - snapshot.scheduledSoFarInWindow;
-                      if (_considerFutureMarked) {
-                        final futureRecords = (recordsBySubject[subject.id] ?? const []).where((r) =>
-                          r.date.isAfter(endDate) &&
-                          !r.date.isAfter(semester.endDate) &&
-                          !r.date.isBefore(snapshot.countingStart)
+                    final subjectProjection =
+                        ProjectedAttendanceCalculator.calculateForSubject(
+                          subject: subject,
+                          attendanceRecords:
+                              attendanceProvider.attendanceRecords,
+                          semester: semester,
+                          plannedLeaves: _plannedLeaves,
                         );
-                        futureScheduled -= futureRecords.length;
-                      }
-                      if (futureScheduled < 0) {
-                        futureScheduled = 0;
-                      }
-
-                      if (currentRatio >= targetPercentage) {
-                        // Already at or above target
-                        final maxBunkable = AttendanceMath.calculateBunkableClasses(
-                          attended: attendedClasses,
-                          marked: markedClasses,
-                          targetPercentage: subject.targetAttendance.toDouble(),
-                        );
-                        final bunkable = maxBunkable.clamp(0, futureScheduled);
-
-                        if (bunkable == 0) {
-                          message = 'You currently cannot bunk anymore classes';
-                          compactStatus = 'Can\'t bunk';
-                        } else {
-                          message = 'You can bunk next $bunkable classes continously';
-                          compactStatus = 'Bunkable: $bunkable';
-                        }
-                        messageColor = Colors.green.shade700;
-                      } else {
-                        // Below target - need to attend more classes
-                        final neededClasses = AttendanceMath.calculateClassesNeededToReachTarget(
-                          attended: attendedClasses,
-                          marked: markedClasses,
-                          targetPercentage: subject.targetAttendance.toDouble(),
-                        );
-
-                        // Check if target is achievable with remaining classes
-                        if (neededClasses != -1 && neededClasses <= futureScheduled) {
-                          message = 'Must attend next $neededClasses classes';
-                          compactStatus = 'Must attend: $neededClasses';
-                          messageColor = Colors.orange.shade700;
-                        } else {
-                          // Target is not achievable
-                          final maxAttainableFuture = attendedClasses + futureScheduled;
-                          final maxAttainableMarked = markedClasses + futureScheduled;
-                          final maxAttainablePercentage =
-                              (maxAttainableMarked == 0) ? 100.0 : (maxAttainableFuture / maxAttainableMarked) * 100;
-
-                          message = 'Target unreachable (max ${maxAttainablePercentage.toStringAsFixed(1)}%)';
-                          compactStatus = 'Can\'t reach target';
-                          messageColor = Colors.red.shade700;
-                        }
-                      }
-                    }
 
                     return _BunkMeterSubjectCard(
                       key: ValueKey(subject.id),
                       subject: subject,
-                      snapshot: snapshot,
+                      evaluation: evaluation,
                       isExpanded: isExpanded,
                       onExpansionChanged: (expanded) {
                         setState(() {
@@ -442,33 +415,40 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                         });
                       },
                       subjectProjection: subjectProjection,
-                      message: message,
-                      messageColor: messageColor,
-                      compactStatus: compactStatus,
-                      currentPercentage: currentPercentage,
-                      classesHeldSoFar: classesHeldSoFar,
-                      attendedClasses: attendedClasses,
-                      absentClasses: absentClasses,
-                      today: today,
-                      subjectProvider: subjectProvider,
-                      onUpdateCountsManually: () => _showManualCountUpdateDialog(
-                        subject: subject,
-                        subjectProvider: subjectProvider,
-                        currentHeld: classesHeldSoFar,
-                        currentAttended: attendedClasses,
-                        effectiveFrom: today,
-                      ),
-                      onShowManualBaselineTooltip: () => _showManualBaselineTooltip(
-                        context: context,
-                        subject: subject,
-                        subjectProvider: subjectProvider,
-                        countingStart: snapshot.countingStart,
-                      ),
-                      onShowProjectedLeaveTooltip: () => _showProjectedLeaveTooltip(
-                        context: context,
-                        subject: subject,
-                        subjectProjection: subjectProjection,
-                      ),
+                      onUpdateCountsManually: () {
+                        // The baseline is effective from today, so prefill it
+                        // with counts strictly before today. Today's lectures
+                        // (including those already started or pre-marked) are
+                        // still counted normally by the shared calculator, so
+                        // saving unchanged cannot double-count them.
+                        final prefill = AttendanceCalculator.evaluateSubject(
+                          subject: subject,
+                          attendanceRecords: attendanceProvider.attendanceRecords,
+                          semester: semester,
+                          now: today,
+                          targetPercentage: 75,
+                        );
+                        _showManualCountUpdateDialog(
+                          subject: subject,
+                          subjectProvider: subjectProvider,
+                          currentHeld: prefill.summary.pastHeld,
+                          currentAttended: prefill.summary.pastAttended,
+                          effectiveFrom: today,
+                        );
+                      },
+                      onShowManualBaselineTooltip: () =>
+                          _showManualBaselineTooltip(
+                            context: context,
+                            subject: subject,
+                            subjectProvider: subjectProvider,
+                            countingStart: evaluation.countingStart,
+                          ),
+                      onShowProjectedLeaveTooltip: () =>
+                          _showProjectedLeaveTooltip(
+                            context: context,
+                            subject: subject,
+                            subjectProjection: subjectProjection,
+                          ),
                     );
                   },
                 ),
@@ -477,16 +457,17 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
     );
   }
 
-
-  /// Sort subjects: ones that need attendance (below target) first, then alphabetically
+  /// Sort subjects: ones below the shared 75% goal first, then alphabetically.
+  ///
+  /// Uses the same [AttendanceEvaluation] that drives the card metrics, so a
+  /// subject with no held lectures yet is not treated as below goal.
   List<Subject> _getSortedSubjects(
     List<Subject> subjects,
-    Map<String, _SubjectAttendanceSnapshot> snapshots,
-    Semester semester,
+    Map<String, AttendanceEvaluation> evaluations,
   ) {
     return List<Subject>.from(subjects)..sort((a, b) {
-      final aNeeds = _needsAttendance(a, snapshots);
-      final bNeeds = _needsAttendance(b, snapshots);
+      final aNeeds = evaluations[a.id]?.summary.atOrAboveTarget == false;
+      final bNeeds = evaluations[b.id]?.summary.atOrAboveTarget == false;
 
       // Classes that need attendance come first
       if (aNeeds != bNeeds) {
@@ -496,106 +477,6 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
       // Within the same group, sort alphabetically
       return a.name.compareTo(b.name);
     });
-  }
-
-  /// Check if a subject needs attendance (is below target percentage)
-  bool _needsAttendance(
-    Subject subject,
-    Map<String, _SubjectAttendanceSnapshot> snapshots,
-  ) {
-    final snapshot = snapshots[subject.id];
-    if (snapshot == null) return false;
-
-    final attendedClasses = snapshot.attendedClasses;
-    final markedClasses = snapshot.markedClasses;
-
-    // Check if below target
-    if (markedClasses == 0) {
-      return false; // No classes marked yet, not below target
-    }
-
-    final currentRatio = attendedClasses / markedClasses;
-    final targetPercentage = subject.targetAttendance / 100.0;
-    return currentRatio < targetPercentage;
-  }
-
-  _SubjectAttendanceSnapshot _buildAttendanceSnapshot({
-    required Subject subject,
-    required List<Attendance> subjectRecords,
-    required Semester semester,
-    required DateTime endDate,
-    bool considerFutureMarked = false,
-  }) {
-    final manualOverride = subject.manualAttendanceOverride;
-    DateTime countingStart = manualOverride?.effectiveFrom ?? semester.startDate;
-    if (countingStart.isBefore(semester.startDate)) {
-      countingStart = semester.startDate;
-    }
-
-    final recordsForSubject = subjectRecords.where((record) {
-      if (!considerFutureMarked && record.date.isAfter(endDate)) {
-        return false;
-      }
-      if (record.date.isAfter(semester.endDate)) {
-        return false;
-      }
-      if (record.date.isBefore(countingStart)) {
-        return false;
-      }
-      return true;
-    }).toList();
-
-    final attendedPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.attended)
-        .length;
-    final absentPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.absent || record.status == AttendanceStatus.plannedAbsent)
-        .length;
-    final cancelledPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.cancelled)
-        .length;
-
-    final scheduledSoFarInWindow = countingStart.isAfter(endDate)
-        ? 0
-        : subject.getTotalScheduledClasses(countingStart, endDate);
-    final totalClassesInWindow = countingStart.isAfter(semester.endDate)
-        ? 0
-        : subject.getTotalScheduledClasses(countingStart, semester.endDate);
-
-    int heldPostOverride;
-    if (considerFutureMarked) {
-      final pastRecords = recordsForSubject.where((r) => !r.date.isAfter(endDate));
-      final pastCancelled = pastRecords.where((r) => r.status == AttendanceStatus.cancelled).length;
-      final futureRecords = recordsForSubject.where((r) => r.date.isAfter(endDate));
-      final futureAttendedOrAbsent = futureRecords.where((r) =>
-          r.status == AttendanceStatus.attended ||
-          r.status == AttendanceStatus.absent ||
-          r.status == AttendanceStatus.plannedAbsent).length;
-
-      int baseHeld = scheduledSoFarInWindow - pastCancelled;
-      if (baseHeld < 0) baseHeld = 0;
-      heldPostOverride = baseHeld + futureAttendedOrAbsent;
-    } else {
-      heldPostOverride = scheduledSoFarInWindow - cancelledPostOverride;
-      if (heldPostOverride < 0) {
-        heldPostOverride = 0;
-      }
-    }
-
-    final baselineHeld = manualOverride?.classesHeld ?? 0;
-    final baselineAttended = manualOverride?.classesAttended ?? 0;
-    final baselineAbsent = manualOverride?.classesAbsent ?? 0;
-
-    return _SubjectAttendanceSnapshot(
-      totalClassesInWindow: totalClassesInWindow,
-      scheduledSoFarInWindow: scheduledSoFarInWindow,
-      classesHeldSoFar: baselineHeld + heldPostOverride,
-      attendedClasses: baselineAttended + attendedPostOverride,
-      absentClasses: baselineAbsent + absentPostOverride,
-      markedClasses: baselineHeld + attendedPostOverride + absentPostOverride,
-      countingStart: countingStart,
-      manualOverride: manualOverride,
-    );
   }
 
   Future<void> _showManualBaselineTooltip({
@@ -616,12 +497,19 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
           ),
           title: Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.orange.shade800, size: rs.scale(24)),
+              Icon(
+                Icons.warning_amber_rounded,
+                color: Colors.orange.shade800,
+                size: rs.scale(24),
+              ),
               SizedBox(width: rs.width(8)),
               Expanded(
                 child: Text(
                   'Manual Baseline',
-                  style: TextStyle(fontSize: rs.font(16), fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: rs.font(16),
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -655,7 +543,9 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text('Manual baseline reset for ${subject.name}.'),
+                      content: Text(
+                        'Manual baseline reset for ${subject.name}.',
+                      ),
                     ),
                   );
                 }
@@ -692,14 +582,19 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
             children: [
               Icon(
                 Icons.event_available_outlined,
-                color: projectedBelowTarget ? Colors.red : theme.colorScheme.primary,
+                color: projectedBelowTarget
+                    ? Colors.red
+                    : theme.colorScheme.primary,
                 size: rs.scale(24),
               ),
               SizedBox(width: rs.width(8)),
               Expanded(
                 child: Text(
                   'Projected (After Leave)',
-                  style: TextStyle(fontSize: rs.font(16), fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: rs.font(16),
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -718,11 +613,16 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
               ),
               SizedBox(height: rs.height(10)),
               Container(
-                padding: EdgeInsets.symmetric(horizontal: rs.width(12), vertical: rs.height(8)),
+                padding: EdgeInsets.symmetric(
+                  horizontal: rs.width(12),
+                  vertical: rs.height(8),
+                ),
                 decoration: BoxDecoration(
                   color: projectedBelowTarget
                       ? Colors.red.withValues(alpha: 0.12)
-                      : (isDarkMode ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.05)),
+                      : (isDarkMode
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.05)),
                   borderRadius: BorderRadius.circular(rs.scale(8)),
                   border: Border.all(
                     color: projectedBelowTarget
@@ -734,7 +634,10 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                   children: [
                     Text(
                       'Projected Attendance:',
-                      style: TextStyle(fontSize: rs.font(12.5), fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                        fontSize: rs.font(12.5),
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                     const Spacer(),
                     Text(
@@ -742,7 +645,9 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
                       style: TextStyle(
                         fontSize: rs.font(14),
                         fontWeight: FontWeight.bold,
-                        color: projectedBelowTarget ? Colors.red.shade700 : theme.colorScheme.primary,
+                        color: projectedBelowTarget
+                            ? Colors.red.shade700
+                            : theme.colorScheme.primary,
                       ),
                     ),
                   ],
@@ -751,18 +656,28 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
               SizedBox(height: rs.height(10)),
               Text(
                 '• Missed classes during leave: $plannedMissed',
-                style: TextStyle(fontSize: rs.font(12.5), color: theme.colorScheme.onSurfaceVariant),
+                style: TextStyle(
+                  fontSize: rs.font(12.5),
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               SizedBox(height: rs.height(4)),
               Text(
                 '• Assumed present classes: ${subjectProjection.assumedPresentCount}',
-                style: TextStyle(fontSize: rs.font(12.5), color: theme.colorScheme.onSurfaceVariant),
+                style: TextStyle(
+                  fontSize: rs.font(12.5),
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
-              if (subjectProjection.leaveName != null && subjectProjection.leaveName!.isNotEmpty) ...[
+              if (subjectProjection.leaveName != null &&
+                  subjectProjection.leaveName!.isNotEmpty) ...[
                 SizedBox(height: rs.height(4)),
                 Text(
                   '• Leave reason: ${subjectProjection.leaveName}',
-                  style: TextStyle(fontSize: rs.font(12.5), color: theme.colorScheme.onSurfaceVariant),
+                  style: TextStyle(
+                    fontSize: rs.font(12.5),
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ],
@@ -815,9 +730,7 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
       await subjectProvider.resetManualBaseline(subject.id);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Manual baseline reset for ${subject.name}.'),
-          ),
+          SnackBar(content: Text('Manual baseline reset for ${subject.name}.')),
         );
       }
       return;
@@ -834,19 +747,10 @@ class _BunkMeterScreenState extends State<BunkMeterScreen> {
 
 class _BunkMeterSubjectCard extends StatefulWidget {
   final Subject subject;
-  final _SubjectAttendanceSnapshot snapshot;
+  final AttendanceEvaluation evaluation;
   final bool isExpanded;
   final ValueChanged<bool> onExpansionChanged;
   final SubjectProjectedAttendance subjectProjection;
-  final String message;
-  final Color messageColor;
-  final String compactStatus;
-  final double currentPercentage;
-  final int classesHeldSoFar;
-  final int attendedClasses;
-  final int absentClasses;
-  final DateTime today;
-  final SubjectProvider subjectProvider;
   final VoidCallback onUpdateCountsManually;
   final VoidCallback onShowManualBaselineTooltip;
   final VoidCallback onShowProjectedLeaveTooltip;
@@ -854,19 +758,10 @@ class _BunkMeterSubjectCard extends StatefulWidget {
   const _BunkMeterSubjectCard({
     super.key,
     required this.subject,
-    required this.snapshot,
+    required this.evaluation,
     required this.isExpanded,
     required this.onExpansionChanged,
     required this.subjectProjection,
-    required this.message,
-    required this.messageColor,
-    required this.compactStatus,
-    required this.currentPercentage,
-    required this.classesHeldSoFar,
-    required this.attendedClasses,
-    required this.absentClasses,
-    required this.today,
-    required this.subjectProvider,
     required this.onUpdateCountsManually,
     required this.onShowManualBaselineTooltip,
     required this.onShowProjectedLeaveTooltip,
@@ -881,23 +776,25 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
   late final AnimationController _controller;
   late final Animation<double> _iconTurns;
   late final Animation<double> _heightFactor;
+  bool _showCalendar = false;
 
   @override
   void initState() {
     super.initState();
+    _showCalendar = widget.isExpanded;
     _controller = AnimationController(
       duration: const Duration(milliseconds: 200),
       vsync: this,
       value: widget.isExpanded ? 1.0 : 0.0,
     );
+    _controller.addStatusListener(_handleAnimationStatus);
     _iconTurns = _controller.drive(
-      Tween<double>(begin: 0.0, end: 0.5).chain(
-        CurveTween(curve: Curves.easeInOut),
-      ),
+      Tween<double>(
+        begin: 0.0,
+        end: 0.5,
+      ).chain(CurveTween(curve: Curves.easeInOut)),
     );
-    _heightFactor = _controller.drive(
-      CurveTween(curve: Curves.easeInOut),
-    );
+    _heightFactor = _controller.drive(CurveTween(curve: Curves.easeInOut));
   }
 
   @override
@@ -905,6 +802,7 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
     super.didUpdateWidget(oldWidget);
     if (widget.isExpanded != oldWidget.isExpanded) {
       if (widget.isExpanded) {
+        _showCalendar = true;
         _controller.forward();
       } else {
         _controller.reverse();
@@ -912,8 +810,19 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
     }
   }
 
+  void _handleAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && _showCalendar && mounted) {
+      // Dispose the embedded calendar once the collapse animation finishes so
+      // collapsed cards never keep a CalendarScreen alive.
+      setState(() {
+        _showCalendar = false;
+      });
+    }
+  }
+
   @override
   void dispose() {
+    _controller.removeStatusListener(_handleAnimationStatus);
     _controller.dispose();
     super.dispose();
   }
@@ -921,6 +830,9 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
   void _handleTap() {
     final newExpanded = !widget.isExpanded;
     if (newExpanded) {
+      setState(() {
+        _showCalendar = true;
+      });
       _controller.forward();
     } else {
       _controller.reverse();
@@ -933,20 +845,208 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
       children: [
         Text(title, style: const TextStyle(fontSize: 12, color: Colors.grey)),
         const SizedBox(height: 4),
-        Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        Text(
+          value,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
       ],
+    );
+  }
+
+  TextStyle _metricTextStyle(
+    ThemeData theme, {
+    Color? color,
+    bool emphasized = false,
+  }) {
+    return TextStyle(
+      fontSize: 12.5,
+      fontWeight: emphasized ? FontWeight.w700 : FontWeight.w600,
+      color: color ?? theme.colorScheme.onSurfaceVariant,
+    );
+  }
+
+  /// Resolves the compact header status and expanded status message from the
+  /// same shared [AttendanceEvaluation] used for the stats row and the 75%
+  /// block. Fixed 75% goal, time-of-day aware.
+  _BunkMeterStatus _resolveStatus(ThemeData theme) {
+    final summary = widget.evaluation.summary;
+    final isDarkMode = theme.brightness == Brightness.dark;
+    final green = isDarkMode ? Colors.green.shade300 : Colors.green.shade700;
+    final orange = isDarkMode ? Colors.orange.shade300 : Colors.orange.shade800;
+    final red = isDarkMode ? Colors.red.shade300 : Colors.red.shade700;
+
+    if (summary.totalLectures == 0) {
+      return const _BunkMeterStatus(
+        message: 'No classes scheduled for this subject in the semester.',
+        compactStatus: 'No classes scheduled',
+        color: Colors.grey,
+      );
+    }
+
+    if (summary.atOrAboveTarget) {
+      final skippable = widget.evaluation.canBunk.skippableCount;
+      if (skippable > 0) {
+        final message =
+            'Can skip $skippable upcoming lecture${skippable == 1 ? '' : 's'} while staying at or above 75%';
+        return _BunkMeterStatus(
+          message: message,
+          compactStatus: message,
+          color: green,
+        );
+      }
+      return _BunkMeterStatus(
+        message:
+            'No upcoming lectures can be skipped while staying at or above 75%',
+        compactStatus:
+            'No upcoming lectures can be skipped while staying at or above 75%',
+        color: green,
+      );
+    }
+
+    if (summary.reachable) {
+      final message =
+          'Need ${summary.needed} of ${summary.remaining} to reach 75%';
+      return _BunkMeterStatus(
+        message: message,
+        compactStatus: message,
+        color: orange,
+      );
+    }
+
+    final message =
+        '75% not reachable — max ${summary.maxPercentage.toStringAsFixed(1)}%';
+    return _BunkMeterStatus(
+      message: message,
+      compactStatus: message,
+      color: red,
+    );
+  }
+
+  /// Shared, time-aware 75% block: R left plus the reachability requirement.
+  ///
+  /// The stats row above shows Held/Attended/Bunked/Current % from the same
+  /// summary, so this block adds the remaining-lecture and reachability
+  /// detail without duplicating those values.
+  Widget _buildSharedGoalMetrics(BuildContext context) {
+    final summary = widget.evaluation.summary;
+    final theme = Theme.of(context);
+    final isDarkMode = theme.brightness == Brightness.dark;
+    final Color goalColor;
+    if (!summary.reachable) {
+      goalColor = isDarkMode ? Colors.red.shade300 : Colors.red.shade700;
+    } else if (summary.atOrAboveTarget) {
+      goalColor = isDarkMode ? Colors.green.shade300 : Colors.green.shade700;
+    } else {
+      goalColor = isDarkMode ? Colors.orange.shade300 : Colors.orange.shade800;
+    }
+
+    return Container(
+      key: ValueKey('bunk-meter-75-metrics-${widget.subject.id}'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: isDarkMode
+            ? Colors.white.withValues(alpha: 0.05)
+            : Colors.black.withValues(alpha: 0.035),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isDarkMode
+              ? Colors.white.withValues(alpha: 0.14)
+              : Colors.black.withValues(alpha: 0.1),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.track_changes_rounded,
+                size: 14,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  '75% goal · time-aware',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: theme.colorScheme.onSurfaceVariant,
+                    letterSpacing: 0.1,
+                  ),
+                ),
+              ),
+              Tooltip(
+                message:
+                    'Shared attendance view: a lecture counts as held once its start time has passed; unmarked past lectures count as bunked; future Present/Absent entries are fixed decisions; Sundays, holidays, preparation leave and exam days are excluded. Held, Attended, Bunked and Current % above come from the same calculation.',
+                triggerMode: TooltipTriggerMode.tap,
+                child: Icon(
+                  Icons.info_outline_rounded,
+                  size: 15,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'R left: ${summary.remaining}',
+                style: _metricTextStyle(theme),
+              ),
+              if (summary.reachable)
+                Text(
+                  'Need ${summary.needed} of ${summary.remaining} to reach 75%',
+                  style: _metricTextStyle(
+                    theme,
+                    color: goalColor,
+                    emphasized: true,
+                  ),
+                )
+              else
+                Text(
+                  '75% not reachable — max ${summary.maxPercentage.toStringAsFixed(1)}%',
+                  style: _metricTextStyle(
+                    theme,
+                    color: goalColor,
+                    emphasized: true,
+                  ),
+                ),
+            ],
+          ),
+          if (!summary.reachable) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Contact your HOD.',
+              style: _metricTextStyle(
+                theme,
+                color: isDarkMode ? Colors.red.shade300 : Colors.red.shade700,
+                emphasized: true,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDarkMode = theme.brightness == Brightness.dark;
     final subject = widget.subject;
-    final snapshot = widget.snapshot;
+    final summary = widget.evaluation.summary;
     final subjectProjection = widget.subjectProjection;
     final int plannedMissed = subjectProjection.plannedMissedCount;
     final double projectedRatio = subjectProjection.projectedPercentage;
     final bool projectedBelowTarget = projectedRatio < subject.targetAttendance;
+    final status = _resolveStatus(theme);
+    final hasManualBaseline = subject.manualAttendanceOverride != null;
 
     return Card(
       elevation: 3.0,
@@ -970,7 +1070,10 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
             borderRadius: BorderRadius.circular(8.0),
             onTap: _handleTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12.0,
+                vertical: 10.0,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1001,21 +1104,27 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                           children: [
                             Text(
                               subject.name,
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                             Row(
                               children: [
                                 Text(
-                                  'Target: ${subject.targetAttendance}%',
+                                  'Target: 75%',
                                   style: TextStyle(
                                     fontSize: 11.5,
-                                    color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant
+                                        .withValues(alpha: 0.7),
                                     fontWeight: FontWeight.w500,
                                   ),
                                 ),
-                                if (snapshot.manualOverride != null) ...[
+                                if (hasManualBaseline) ...[
                                   const SizedBox(width: 6),
                                   InkWell(
                                     borderRadius: BorderRadius.circular(6),
@@ -1023,9 +1132,15 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                                     child: Container(
                                       padding: const EdgeInsets.all(3),
                                       decoration: BoxDecoration(
-                                        color: Colors.orange.withValues(alpha: 0.15),
+                                        color: Colors.orange.withValues(
+                                          alpha: 0.15,
+                                        ),
                                         borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+                                        border: Border.all(
+                                          color: Colors.orange.withValues(
+                                            alpha: 0.4,
+                                          ),
+                                        ),
                                       ),
                                       child: Tooltip(
                                         message: 'Manual Baseline active',
@@ -1038,7 +1153,8 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                                     ),
                                   ),
                                 ],
-                                if (subjectProjection.hasActivePlannedLeave && plannedMissed > 0) ...[
+                                if (subjectProjection.hasActivePlannedLeave &&
+                                    plannedMissed > 0) ...[
                                   const SizedBox(width: 6),
                                   InkWell(
                                     borderRadius: BorderRadius.circular(6),
@@ -1048,22 +1164,35 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                                       decoration: BoxDecoration(
                                         color: projectedBelowTarget
                                             ? Colors.red.withValues(alpha: 0.15)
-                                            : (isDarkMode ? Colors.white.withValues(alpha: 0.1) : Colors.black.withValues(alpha: 0.06)),
+                                            : (isDarkMode
+                                                  ? Colors.white.withValues(
+                                                      alpha: 0.1,
+                                                    )
+                                                  : Colors.black.withValues(
+                                                      alpha: 0.06,
+                                                    )),
                                         borderRadius: BorderRadius.circular(6),
                                         border: Border.all(
                                           color: projectedBelowTarget
-                                              ? Colors.red.withValues(alpha: 0.4)
-                                              : (isDarkMode ? Colors.white24 : Colors.black26),
+                                              ? Colors.red.withValues(
+                                                  alpha: 0.4,
+                                                )
+                                              : (isDarkMode
+                                                    ? Colors.white24
+                                                    : Colors.black26),
                                         ),
                                       ),
                                       child: Tooltip(
-                                        message: 'Projected after leave: ${projectedRatio.toStringAsFixed(1)}%',
+                                        message:
+                                            'Projected after leave: ${projectedRatio.toStringAsFixed(1)}%',
                                         child: Icon(
                                           Icons.event_available_outlined,
                                           size: 13,
                                           color: projectedBelowTarget
                                               ? Colors.red.shade700
-                                              : (isDarkMode ? Colors.white70 : Colors.black87),
+                                              : (isDarkMode
+                                                    ? Colors.white70
+                                                    : Colors.black87),
                                         ),
                                       ),
                                     ),
@@ -1078,7 +1207,9 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                         turns: _iconTurns,
                         child: Icon(
                           Icons.expand_more,
-                          color: Theme.of(context).iconTheme.color?.withValues(alpha: 0.7),
+                          color: Theme.of(
+                            context,
+                          ).iconTheme.color?.withValues(alpha: 0.7),
                         ),
                       ),
                     ],
@@ -1086,14 +1217,24 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                   const SizedBox(height: 6),
                   AnimatedCrossFade(
                     firstChild: Text(
-                      widget.compactStatus,
-                      style: TextStyle(fontSize: 14, color: widget.messageColor, fontWeight: FontWeight.w600),
+                      status.compactStatus,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: status.color,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     secondChild: Text(
-                      widget.message,
-                      style: TextStyle(fontSize: 14, color: widget.messageColor, fontWeight: FontWeight.w600),
+                      status.message,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: status.color,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                    crossFadeState: widget.isExpanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                    crossFadeState: widget.isExpanded
+                        ? CrossFadeState.showSecond
+                        : CrossFadeState.showFirst,
                     duration: const Duration(milliseconds: 200),
                   ),
                 ],
@@ -1111,7 +1252,11 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                 );
               },
               child: Padding(
-                padding: const EdgeInsets.only(left: 12.0, right: 12.0, bottom: 10.0),
+                padding: const EdgeInsets.only(
+                  left: 12.0,
+                  right: 12.0,
+                  bottom: 10.0,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1120,12 +1265,28 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        _buildStatColumn('Classes Held', widget.classesHeldSoFar.toString()),
-                        _buildStatColumn('Attended', widget.attendedClasses.toString()),
-                        _buildStatColumn('Bunked', widget.absentClasses.toString()),
-                        _buildStatColumn('Current %', '${widget.currentPercentage.toStringAsFixed(1)}%'),
+                        _buildStatColumn(
+                          'Classes Held',
+                          summary.held.toString(),
+                        ),
+                        _buildStatColumn(
+                          'Attended',
+                          summary.attended.toString(),
+                        ),
+                        _buildStatColumn(
+                          'Bunked',
+                          (summary.held - summary.attended).toString(),
+                        ),
+                        _buildStatColumn(
+                          'Current %',
+                          summary.hasHeldLectures
+                              ? '${summary.currentPercentage.toStringAsFixed(1)}%'
+                              : '—',
+                        ),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    _buildSharedGoalMetrics(context),
                     const SizedBox(height: 10),
                     Align(
                       alignment: Alignment.centerRight,
@@ -1135,6 +1296,21 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
                         label: const Text('Update Counts Manually'),
                       ),
                     ),
+                    if (_showCalendar) ...[
+                      const SizedBox(height: 6),
+                      Divider(
+                        height: 1,
+                        color: Theme.of(
+                          context,
+                        ).dividerColor.withValues(alpha: 0.25),
+                      ),
+                      const SizedBox(height: 8),
+                      CalendarScreen(
+                        key: ValueKey('bunk-meter-calendar-${subject.id}'),
+                        subjectId: subject.id,
+                        embedded: true,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1146,25 +1322,15 @@ class _BunkMeterSubjectCardState extends State<_BunkMeterSubjectCard>
   }
 }
 
-class _SubjectAttendanceSnapshot {
-  final int totalClassesInWindow;
-  final int scheduledSoFarInWindow;
-  final int classesHeldSoFar;
-  final int attendedClasses;
-  final int absentClasses;
-  final int markedClasses;
-  final DateTime countingStart;
-  final ManualAttendanceOverride? manualOverride;
+class _BunkMeterStatus {
+  final String message;
+  final String compactStatus;
+  final Color color;
 
-  const _SubjectAttendanceSnapshot({
-    required this.totalClassesInWindow,
-    required this.scheduledSoFarInWindow,
-    required this.classesHeldSoFar,
-    required this.attendedClasses,
-    required this.absentClasses,
-    required this.markedClasses,
-    required this.countingStart,
-    required this.manualOverride,
+  const _BunkMeterStatus({
+    required this.message,
+    required this.compactStatus,
+    required this.color,
   });
 }
 
@@ -1196,7 +1362,8 @@ class _ManualCountUpdateSheet extends StatefulWidget {
   });
 
   @override
-  State<_ManualCountUpdateSheet> createState() => _ManualCountUpdateSheetState();
+  State<_ManualCountUpdateSheet> createState() =>
+      _ManualCountUpdateSheetState();
 }
 
 class _ManualCountUpdateSheetState extends State<_ManualCountUpdateSheet> {
@@ -1207,8 +1374,12 @@ class _ManualCountUpdateSheetState extends State<_ManualCountUpdateSheet> {
   @override
   void initState() {
     super.initState();
-    _heldController = TextEditingController(text: widget.initialHeld.toString());
-    _attendedController = TextEditingController(text: widget.initialAttended.toString());
+    _heldController = TextEditingController(
+      text: widget.initialHeld.toString(),
+    );
+    _attendedController = TextEditingController(
+      text: widget.initialAttended.toString(),
+    );
   }
 
   @override
@@ -1222,9 +1393,14 @@ class _ManualCountUpdateSheetState extends State<_ManualCountUpdateSheet> {
     final held = int.tryParse(_heldController.text.trim());
     final attended = int.tryParse(_attendedController.text.trim());
 
-    if (held == null || attended == null || held < 0 || attended < 0 || attended > held) {
+    if (held == null ||
+        attended == null ||
+        held < 0 ||
+        attended < 0 ||
+        attended > held) {
       setState(() {
-        _validationError = 'Enter valid counts. Attended must be between 0 and held.';
+        _validationError =
+            'Enter valid counts. Attended must be between 0 and held.';
       });
       return;
     }
@@ -1233,7 +1409,10 @@ class _ManualCountUpdateSheetState extends State<_ManualCountUpdateSheet> {
   }
 
   void _resetBaseline() {
-    Navigator.pop(context, const _ManualCountInput(held: 0, attended: 0, isReset: true));
+    Navigator.pop(
+      context,
+      const _ManualCountInput(held: 0, attended: 0, isReset: true),
+    );
   }
 
   void _incrementHeld() {
@@ -1300,7 +1479,9 @@ class _ManualCountUpdateSheetState extends State<_ManualCountUpdateSheet> {
           height: rs.height(48),
           decoration: BoxDecoration(
             color: isDarkMode
-                ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4)
+                ? theme.colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.4,
+                  )
                 : theme.colorScheme.surfaceContainerLowest,
             borderRadius: BorderRadius.circular(rs.scale(14)),
             border: Border.all(
@@ -1404,12 +1585,26 @@ class _ManualCountUpdateSheetState extends State<_ManualCountUpdateSheet> {
             SizedBox(height: rs.height(8)),
             Container(
               padding: EdgeInsets.all(rs.scale(12)),
+              // Glass notice panel: semantic amber tint over the shared
+              // translucent/specular treatment so it matches other surfaces.
               decoration: BoxDecoration(
                 color: Colors.orange.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(rs.scale(12)),
+                borderRadius: BorderRadius.circular(
+                  rs.scale(GlassTokens.radiusSm),
+                ),
                 border: Border.all(
                   color: Colors.orange.withValues(alpha: 0.3),
+                  width: 0.9,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: theme.brightness == Brightness.dark ? 0.22 : 0.04,
+                    ),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/database_service.dart';
 import '../../utils/responsive_scale.dart';
+import '../attendance/attendance_calculator.dart';
 import '../attendance/attendance_model.dart';
 import '../planner/planned_leave_model.dart';
 import '../semester/semester_model.dart';
@@ -30,19 +31,25 @@ class WhatIfCalculatorSheet extends StatefulWidget {
   State<WhatIfCalculatorSheet> createState() => _WhatIfCalculatorSheetState();
 }
 
-class _RemainingClassesResult {
-  final int remainingClasses;
-  final int leaveMissedClasses;
-  final int futureAttendedClasses;
-  final int futureMissedClasses;
-  final int futureCancelledClasses;
+/// Shared-calculator view of one subject from now up to the selected horizon.
+/// Past counts are time-aware; future counts follow the future-marked toggle.
+class _HorizonEvaluation {
+  final int pastHeld;
+  final int pastAttended;
+  final int futureAttended;
+  final int futureMissed;
+  final int futureExcluded;
+  final int remaining;
+  final int leaveMissed;
 
-  const _RemainingClassesResult({
-    required this.remainingClasses,
-    required this.leaveMissedClasses,
-    this.futureAttendedClasses = 0,
-    this.futureMissedClasses = 0,
-    this.futureCancelledClasses = 0,
+  const _HorizonEvaluation({
+    required this.pastHeld,
+    required this.pastAttended,
+    required this.futureAttended,
+    required this.futureMissed,
+    required this.futureExcluded,
+    required this.remaining,
+    required this.leaveMissed,
   });
 }
 
@@ -127,168 +134,85 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
     return a.year == b.year && a.month == b.month && a.day == b.day;
   }
 
-  int _calculateClassesHeldForSubject({
+  /// Evaluate one subject through the shared calculator, then split its
+  /// future lectures at the chosen horizon. This keeps What-If aligned with
+  /// Semester / Bunk Meter / subject calendar for time-of-day cutoffs,
+  /// unmarked past lectures, fixed future marks and all excluded statuses
+  /// (Holiday, Sunday, Preparation Leave, exams).
+  _HorizonEvaluation _evaluateHorizon({
     required Subject subject,
     required List<Attendance> subjectRecords,
-    required Semester semester,
-    required DateTime endDate,
+    required DateTime horizonDate,
+    required DateTime now,
+    required bool considerLeave,
+    required bool considerFutureMarked,
   }) {
-    final manualOverride = subject.manualAttendanceOverride;
-    DateTime countingStart = manualOverride?.effectiveFrom ?? semester.startDate;
-    if (countingStart.isBefore(semester.startDate)) {
-      countingStart = semester.startDate;
-    }
+    final evaluation = AttendanceCalculator.evaluateSubject(
+      subject: subject,
+      attendanceRecords: subjectRecords,
+      semester: widget.semester,
+      now: now,
+      targetPercentage: 75,
+    );
 
-    final recordsForSubject = subjectRecords.where((record) {
-      if (record.date.isAfter(endDate)) return false;
-      if (record.date.isBefore(countingStart)) return false;
-      return true;
-    }).toList();
-
-    final cancelledPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.cancelled)
-        .length;
-
-    final scheduledSoFarInWindow = countingStart.isAfter(endDate)
-        ? 0
-        : subject.getTotalScheduledClasses(countingStart, endDate);
-
-    int heldPostOverride = scheduledSoFarInWindow - cancelledPostOverride;
-    if (heldPostOverride < 0) {
-      heldPostOverride = 0;
-    }
-
-    final baselineHeld = manualOverride?.classesHeld ?? 0;
-    return baselineHeld + heldPostOverride;
-  }
-
-  int _calculateAttendedForSubject({
-    required Subject subject,
-    required List<Attendance> subjectRecords,
-    required Semester semester,
-    required DateTime endDate,
-  }) {
-    final manualOverride = subject.manualAttendanceOverride;
-    DateTime countingStart = manualOverride?.effectiveFrom ?? semester.startDate;
-    if (countingStart.isBefore(semester.startDate)) {
-      countingStart = semester.startDate;
-    }
-
-    final recordsForSubject = subjectRecords.where((record) {
-      if (record.date.isAfter(endDate)) return false;
-      if (record.date.isBefore(countingStart)) return false;
-      return true;
-    }).toList();
-
-    final attendedPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.attended)
-        .length;
-
-    final baselineAttended = manualOverride?.classesAttended ?? 0;
-    return baselineAttended + attendedPostOverride;
-  }
-
-  _RemainingClassesResult _countClassesUpToDate(
-    Subject subject,
-    DateTime targetDate,
-    bool considerLeave,
-    bool considerFutureMarked,
-    List<Attendance> subjectRecords,
-  ) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final horizonDate = targetDate.isAfter(widget.semester.endDate) ? widget.semester.endDate : targetDate;
-    final horizonDay = DateTime(horizonDate.year, horizonDate.month, horizonDate.day, 23, 59, 59);
-
-    if (today.isAfter(horizonDay)) {
-      return const _RemainingClassesResult(remainingClasses: 0, leaveMissedClasses: 0);
-    }
-
-    final manualOverride = subject.manualAttendanceOverride;
-    DateTime countingStart = manualOverride?.effectiveFrom ?? widget.semester.startDate;
-    if (countingStart.isBefore(widget.semester.startDate)) {
-      countingStart = widget.semester.startDate;
-    }
-    final countingStartDay = DateTime(countingStart.year, countingStart.month, countingStart.day);
-
-    final tomorrow = today.add(const Duration(days: 1));
-    final startDay = tomorrow.isBefore(countingStartDay) ? countingStartDay : tomorrow;
+    var horizon = AttendanceCalculator.normalizeDate(horizonDate);
+    final semesterEnd = AttendanceCalculator.normalizeDate(widget.semester.endDate);
+    if (horizon.isAfter(semesterEnd)) horizon = semesterEnd;
+    final today = AttendanceCalculator.normalizeDate(now);
 
     final activeLeaves = considerLeave
         ? _plannedLeaves.where((leave) {
-            final leaveEndDay = DateTime(leave.endDate.year, leave.endDate.month, leave.endDate.day);
-            if (leaveEndDay.isBefore(startDay)) return false;
-            if (leave.affectedSubjectIds.isNotEmpty && !leave.affectedSubjectIds.contains(subject.id)) {
+            if (leave.affectedSubjectIds.isNotEmpty &&
+                !leave.affectedSubjectIds.contains(subject.id)) {
               return false;
             }
-            return true;
+            return !AttendanceCalculator.normalizeDate(leave.endDate).isBefore(today);
           }).toList()
         : const <PlannedLeave>[];
 
-    // Pre-index explicit attendance records for this subject if considering future marked classes
-    final Map<String, AttendanceStatus> futureRecordLookup = {};
-    if (considerFutureMarked) {
-      for (final r in subjectRecords) {
-        final normDate = DateTime(r.date.year, r.date.month, r.date.day);
-        if (normDate.isBefore(startDay) || normDate.isAfter(horizonDate)) continue;
-        if (r.slotKey != null && r.slotKey!.isNotEmpty) {
-          futureRecordLookup['${normDate.year}-${normDate.month}-${normDate.day}_${r.slotKey}'] = r.status;
+    var futureAttended = 0;
+    var futureMissed = 0;
+    var futureExcluded = 0;
+    var remaining = 0;
+    var leaveMissed = 0;
+
+    for (final lecture in evaluation.lectures) {
+      if (!lecture.isFuture) continue;
+      if (lecture.date.isAfter(horizon)) continue;
+      if (lecture.isExcluded) {
+        // Only explicit excluded records count as pre-marked; automatic
+        // Sundays are excluded from totals but are not a pre-marked class.
+        if (lecture.isExplicit) futureExcluded++;
+        continue;
+      }
+      if (considerFutureMarked && lecture.isFixedFuture) {
+        if (lecture.status == AttendanceStatus.attended) {
+          futureAttended++;
+        } else {
+          futureMissed++;
         }
-        futureRecordLookup['${normDate.year}-${normDate.month}-${normDate.day}'] = r.status;
+        continue;
+      }
+      final isCoveredByLeave = activeLeaves.any(
+        (leave) =>
+            lecture.start.isBefore(leave.endDate) &&
+            lecture.end.isAfter(leave.startDate),
+      );
+      if (isCoveredByLeave) {
+        leaveMissed++;
+      } else {
+        remaining++;
       }
     }
 
-    int remaining = 0;
-    int leaveMissed = 0;
-    int futureAttended = 0;
-    int futureMissed = 0;
-    int futureCancelled = 0;
-
-    DateTime cur = startDay;
-    while (!cur.isAfter(horizonDay)) {
-      for (final slot in subject.schedule) {
-        if (slot.occursOnDate(cur)) {
-          final slotStart = DateTime(cur.year, cur.month, cur.day, slot.startTime.hour, slot.startTime.minute);
-          final slotEnd = DateTime(cur.year, cur.month, cur.day, slot.endTime.hour, slot.endTime.minute);
-
-          if (slotStart.isAfter(horizonDate)) continue;
-
-          AttendanceStatus? markedStatus;
-          if (considerFutureMarked) {
-            final dateKeyWithSlot = '${cur.year}-${cur.month}-${cur.day}_${slot.slotKey}';
-            final dateKeyNoSlot = '${cur.year}-${cur.month}-${cur.day}';
-            markedStatus = futureRecordLookup[dateKeyWithSlot] ?? futureRecordLookup[dateKeyNoSlot];
-          }
-
-          if (markedStatus != null) {
-            if (markedStatus == AttendanceStatus.attended) {
-              futureAttended++;
-            } else if (markedStatus == AttendanceStatus.absent || markedStatus == AttendanceStatus.plannedAbsent) {
-              futureMissed++;
-            } else if (markedStatus == AttendanceStatus.cancelled) {
-              futureCancelled++;
-            }
-          } else {
-            final isCoveredByLeave = activeLeaves.any((leave) =>
-              slotStart.isBefore(leave.endDate) && slotEnd.isAfter(leave.startDate));
-
-            if (isCoveredByLeave) {
-              leaveMissed++;
-            } else {
-              remaining++;
-            }
-          }
-        }
-      }
-      cur = cur.add(const Duration(days: 1));
-    }
-
-    return _RemainingClassesResult(
-      remainingClasses: remaining,
-      leaveMissedClasses: leaveMissed,
-      futureAttendedClasses: futureAttended,
-      futureMissedClasses: futureMissed,
-      futureCancelledClasses: futureCancelled,
+    return _HorizonEvaluation(
+      pastHeld: evaluation.summary.pastHeld,
+      pastAttended: evaluation.summary.pastAttended,
+      futureAttended: futureAttended,
+      futureMissed: futureMissed,
+      futureExcluded: futureExcluded,
+      remaining: remaining,
+      leaveMissed: leaveMissed,
     );
   }
 
@@ -307,10 +231,13 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
     final isDarkMode = theme.brightness == Brightness.dark;
 
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final endDate = today.isAfter(widget.semester.endDate) ? widget.semester.endDate : today;
+    final semesterEnded = AttendanceCalculator.normalizeDate(now).isAfter(
+      AttendanceCalculator.normalizeDate(widget.semester.endDate),
+    );
 
-    // Calculate current totals matching the semester details screen
+    // Shared, time-aware totals. Past counts come from the same calculator as
+    // the Semester / Bunk Meter / subject calendar; future counts are split at
+    // the chosen horizon and respect the Planned Leaves / Future Marked toggles.
     int currentAttended = 0;
     int currentHeld = 0;
     int leaveMissedTotal = 0;
@@ -322,34 +249,29 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
     final targetHorizon = _selectedTargetDate ?? widget.semester.endDate;
     Subject? selectedSubject;
 
+    void addHorizon(_HorizonEvaluation res) {
+      currentHeld += res.pastHeld;
+      currentAttended += res.pastAttended;
+      totalRemaining += res.remaining;
+      leaveMissedTotal += res.leaveMissed;
+      futureAttendedTotal += res.futureAttended;
+      futureMissedTotal += res.futureMissed;
+      futureCancelledTotal += res.futureExcluded;
+    }
+
     if (_selectedSubjectId == 'all') {
       for (final subject in widget.subjects) {
         final records = widget.recordsBySubject[subject.id] ?? const [];
-        currentHeld += _calculateClassesHeldForSubject(
-          subject: subject,
-          subjectRecords: records,
-          semester: widget.semester,
-          endDate: endDate,
+        addHorizon(
+          _evaluateHorizon(
+            subject: subject,
+            subjectRecords: records,
+            horizonDate: targetHorizon,
+            now: now,
+            considerLeave: _considerPlannedLeave,
+            considerFutureMarked: _considerFutureMarked,
+          ),
         );
-        currentAttended += _calculateAttendedForSubject(
-          subject: subject,
-          subjectRecords: records,
-          semester: widget.semester,
-          endDate: endDate,
-        );
-
-        final res = _countClassesUpToDate(
-          subject,
-          targetHorizon,
-          _considerPlannedLeave,
-          _considerFutureMarked,
-          records,
-        );
-        totalRemaining += res.remainingClasses;
-        leaveMissedTotal += res.leaveMissedClasses;
-        futureAttendedTotal += res.futureAttendedClasses;
-        futureMissedTotal += res.futureMissedClasses;
-        futureCancelledTotal += res.futureCancelledClasses;
       }
     } else {
       selectedSubject = widget.subjects.firstWhere(
@@ -357,43 +279,29 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
         orElse: () => widget.subjects.first,
       );
       final records = widget.recordsBySubject[selectedSubject.id] ?? const [];
-      currentHeld = _calculateClassesHeldForSubject(
-        subject: selectedSubject,
-        subjectRecords: records,
-        semester: widget.semester,
-        endDate: endDate,
+      addHorizon(
+        _evaluateHorizon(
+          subject: selectedSubject,
+          subjectRecords: records,
+          horizonDate: targetHorizon,
+          now: now,
+          considerLeave: _considerPlannedLeave,
+          considerFutureMarked: _considerFutureMarked,
+        ),
       );
-      currentAttended = _calculateAttendedForSubject(
-        subject: selectedSubject,
-        subjectRecords: records,
-        semester: widget.semester,
-        endDate: endDate,
-      );
-
-      final res = _countClassesUpToDate(
-        selectedSubject,
-        targetHorizon,
-        _considerPlannedLeave,
-        _considerFutureMarked,
-        records,
-      );
-      totalRemaining = res.remainingClasses;
-      leaveMissedTotal = res.leaveMissedClasses;
-      futureAttendedTotal += res.futureAttendedClasses;
-      futureMissedTotal += res.futureMissedClasses;
-      futureCancelledTotal += res.futureCancelledClasses;
     }
 
     final double targetPercentage = selectedSubject != null
         ? selectedSubject.targetAttendance.toDouble()
         : widget.semester.targetPercentage;
-    final double targetRatio = targetPercentage / 100.0;
-
     // Target breakdown calculations up to selected horizon
     final int effectiveCurrentAttended = currentAttended + futureAttendedTotal;
     final int effectiveCurrentHeld = currentHeld + futureAttendedTotal + futureMissedTotal + leaveMissedTotal;
     final int endHorizonTotalHeld = effectiveCurrentHeld + totalRemaining;
-    final int targetAttendedNeeded = (targetRatio * endHorizonTotalHeld).ceil();
+    final int targetAttendedNeeded = AttendanceCalculator.targetAttendedCount(
+      totalLectures: endHorizonTotalHeld,
+      targetPercentage: targetPercentage,
+    );
     final int mustAttend = (targetAttendedNeeded - effectiveCurrentAttended).clamp(0, totalRemaining);
     final int canBunk = (totalRemaining - mustAttend).clamp(0, totalRemaining);
 
@@ -412,11 +320,21 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
     final int simulatedAttended = effectiveCurrentAttended + _attendNext;
     final int simulatedHeld = effectiveCurrentHeld + _attendNext + _bunkNext;
 
-    final double currentRatio = effectiveCurrentHeld > 0 ? (effectiveCurrentAttended / effectiveCurrentHeld) * 100 : 100.0;
-    final double simulatedRatio = simulatedHeld > 0 ? (simulatedAttended / simulatedHeld) * 100 : 100.0;
+    final double currentRatio = AttendanceCalculator.percentage(
+      effectiveCurrentAttended,
+      effectiveCurrentHeld,
+    );
+    final double simulatedRatio = AttendanceCalculator.percentage(
+      simulatedAttended,
+      simulatedHeld,
+    );
     final double delta = simulatedRatio - currentRatio;
 
-    final bool isAboveTarget = simulatedRatio >= targetPercentage;
+    final bool isAboveTarget = AttendanceCalculator.isAtOrAboveTarget(
+      attended: simulatedAttended,
+      held: simulatedHeld,
+      targetPercentage: targetPercentage,
+    );
 
     final tutorialController = Provider.of<TutorialController>(context, listen: false);
     tutorialController.registerKey('key_bunk_calculator_card', _bunkCalculatorCardKey);
@@ -580,7 +498,7 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
                   children: [
                     Expanded(
                       child: InkWell(
-                        onTap: () async {
+                        onTap: semesterEnded ? null : () async {
                           final now = DateTime.now();
                           final today = DateTime(now.year, now.month, now.day);
                           final picked = await showDatePicker(
@@ -748,6 +666,7 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
                               ),
                               Text(
                                 '${currentHeld + futureAttendedTotal + futureMissedTotal}',
+                                key: const ValueKey('what-if-conducted'),
                                 style: TextStyle(
                                   fontSize: rs.font(12.5),
                                   fontWeight: FontWeight.bold,
@@ -773,6 +692,7 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
                               ),
                               Text(
                                 '$totalRemaining',
+                                key: const ValueKey('what-if-remaining'),
                                 style: TextStyle(
                                   fontSize: rs.font(12.5),
                                   fontWeight: FontWeight.bold,
@@ -889,6 +809,7 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
                                         ),
                                         Text(
                                           '$mustAttend classes',
+                                          key: const ValueKey('what-if-must-attend'),
                                           style: TextStyle(
                                             fontSize: rs.font(13),
                                             fontWeight: FontWeight.bold,
@@ -935,6 +856,7 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
                                         ),
                                         Text(
                                           '$canBunk classes',
+                                          key: const ValueKey('what-if-can-bunk'),
                                           style: TextStyle(
                                             fontSize: rs.font(13),
                                             fontWeight: FontWeight.bold,
@@ -1181,12 +1103,12 @@ class _WhatIfCalculatorSheetState extends State<WhatIfCalculatorSheet> {
     );
   }
 
-  String _buildFutureMarkedSummary(int present, int absent, int cancelled) {
-    final total = present + absent + cancelled;
+  String _buildFutureMarkedSummary(int present, int absent, int excluded) {
+    final total = present + absent + excluded;
     final parts = <String>[];
     if (present > 0) parts.add('$present present');
     if (absent > 0) parts.add('$absent absent');
-    if (cancelled > 0) parts.add('$cancelled holiday${cancelled == 1 ? '' : 's'}');
+    if (excluded > 0) parts.add('$excluded excluded');
     final details = parts.isNotEmpty ? ' (${parts.join(', ')})' : '';
     return 'Includes $total pre-marked class${total == 1 ? '' : 'es'}$details';
   }

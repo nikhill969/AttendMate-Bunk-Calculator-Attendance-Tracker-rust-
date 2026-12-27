@@ -9,6 +9,7 @@ import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../features/attendance/attendance_model.dart';
+import '../features/attendance/attendance_status_style.dart';
 import '../features/subject/subject_model.dart';
 import 'package:workmanager/workmanager.dart';
 import 'database_service.dart';
@@ -283,7 +284,7 @@ class NotificationService {
     // 2. Check if the entire day is marked as a holiday
     // (A day is a holiday if records exist for the day and all are cancelled)
     final isDayHoliday = recordsForDay.isNotEmpty &&
-        recordsForDay.every((record) => record.status == AttendanceStatus.cancelled);
+        recordsForDay.every((record) => record.status.isExcludedFromAttendance);
     if (isDayHoliday) {
       return true;
     }
@@ -314,8 +315,8 @@ class NotificationService {
       // Check if status is present (attended), absent, holiday (cancelled), or plannedAbsent
       return record.status == AttendanceStatus.attended ||
           record.status == AttendanceStatus.absent ||
-          record.status == AttendanceStatus.cancelled ||
-          record.status == AttendanceStatus.plannedAbsent;
+          record.status == AttendanceStatus.plannedAbsent ||
+          record.status.isExcludedFromAttendance;
     });
   }
 
@@ -338,7 +339,7 @@ class NotificationService {
     }
 
     final isDayHoliday = recordsForDay.isNotEmpty &&
-        recordsForDay.every((record) => record.status == AttendanceStatus.cancelled);
+        recordsForDay.every((record) => record.status.isExcludedFromAttendance);
     if (isDayHoliday) {
       return true;
     }
@@ -361,8 +362,8 @@ class NotificationService {
       }
 
       return record.status == AttendanceStatus.absent ||
-          record.status == AttendanceStatus.cancelled ||
-          record.status == AttendanceStatus.plannedAbsent;
+          record.status == AttendanceStatus.plannedAbsent ||
+          record.status.isExcludedFromAttendance;
     });
   }
 
@@ -409,6 +410,9 @@ class NotificationService {
       if (scheduledDate.isBefore(today)) {
         return null;
       }
+      if (scheduledDate.weekday == DateTime.sunday) {
+        return null;
+      }
 
       final scheduledEnd = tz.TZDateTime(
         tz.local,
@@ -445,6 +449,11 @@ class NotificationService {
         candidateDateTime.month,
         candidateDateTime.day,
       );
+
+      // Sunday is an automatic excluded day; no class reminders.
+      if (candidateDate.weekday == DateTime.sunday) {
+        continue;
+      }
 
       if (!slot.occursOnDate(candidateDate)) {
         continue;
@@ -511,6 +520,9 @@ class NotificationService {
       if (scheduledDate.isBefore(today)) {
         return null;
       }
+      if (scheduledDate.weekday == DateTime.sunday) {
+        return null;
+      }
 
       final classStart = tz.TZDateTime(
         tz.local,
@@ -549,6 +561,11 @@ class NotificationService {
         candidateDateTime.month,
         candidateDateTime.day,
       );
+
+      // Sunday is an automatic excluded day; no class reminders.
+      if (candidateDate.weekday == DateTime.sunday) {
+        continue;
+      }
 
       if (!slot.occursOnDate(candidateDate)) {
         continue;

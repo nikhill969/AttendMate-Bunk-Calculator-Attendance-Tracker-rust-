@@ -1,4 +1,14 @@
-enum AttendanceStatus { attended, absent, cancelled, plannedAbsent }
+enum AttendanceStatus {
+  attended,
+  absent,
+  cancelled,
+  plannedAbsent,
+  preparationLeave,
+  sunday,
+  midSemesterExam,
+  endSemesterExam,
+  labPoeExam,
+}
 
 class Attendance {
   final String subjectId;
@@ -14,10 +24,17 @@ class Attendance {
   });
 
   factory Attendance.fromJson(Map<String, dynamic> json) {
+    final rawStatus = json['status'];
+    final statusIndex = rawStatus is int ? rawStatus : int.tryParse('$rawStatus');
+    final status = statusIndex != null &&
+            statusIndex >= 0 &&
+            statusIndex < AttendanceStatus.values.length
+        ? AttendanceStatus.values[statusIndex]
+        : AttendanceStatus.absent;
     return Attendance(
       subjectId: json['subjectId'],
       date: DateTime.parse(json['date']),
-      status: AttendanceStatus.values[json['status']],
+      status: status,
       slotKey: json['slotKey'] as String?,
     );
   }

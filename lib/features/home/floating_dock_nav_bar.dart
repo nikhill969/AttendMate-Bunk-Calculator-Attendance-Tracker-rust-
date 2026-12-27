@@ -3,16 +3,14 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../utils/liquid_glass.dart';
+
 class FloatingDockItem {
   final Key? key;
   final IconData icon;
   final String label;
 
-  const FloatingDockItem({
-    this.key,
-    required this.icon,
-    required this.label,
-  });
+  const FloatingDockItem({this.key, required this.icon, required this.label});
 }
 
 class FloatingDockNavBar extends StatefulWidget {
@@ -80,9 +78,14 @@ class _FloatingDockNavBarState extends State<FloatingDockNavBar>
     }
 
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark ||
+    final isDark =
+        theme.brightness == Brightness.dark ||
         theme.colorScheme.brightness == Brightness.dark;
     final bottomPadding = math.max(MediaQuery.paddingOf(context).bottom, 12.0);
+
+    // Palette sourced from the shared Liquid Glass design system so the dock
+    // cannot drift from the rest of the app's surfaces.
+    final glass = GlassTheme.of(context);
 
     // Frosted glass effect decreased by ~70%:
     // Micro blur (sigma 6.0 instead of 20.0) and ultra-minimal translucent background tint
@@ -95,7 +98,10 @@ class _FloatingDockNavBarState extends State<FloatingDockNavBar>
         ? Colors.white.withValues(alpha: 0.06)
         : Colors.black.withValues(alpha: 0.035);
 
-    // Translucent pill highlight styling per theme
+    // Translucent pill highlight styling per theme.
+    // NOTE: these two values are asserted exactly by
+    // test/floating_dock_nav_bar_test.dart — keep them in sync with
+    // GlassPalette.selection (dark: white @ 0.18, light: black @ 0.10).
     final pillColor = isDark
         ? Colors.white.withValues(alpha: 0.18)
         : Colors.black.withValues(alpha: 0.10);
@@ -103,11 +109,9 @@ class _FloatingDockNavBarState extends State<FloatingDockNavBar>
         ? Colors.white.withValues(alpha: 0.15)
         : Colors.black.withValues(alpha: 0.06);
 
-    // Colors for active and inactive items
-    final selectedItemColor = isDark ? Colors.white : Colors.black;
-    final unselectedItemColor = isDark
-        ? Colors.white.withValues(alpha: 0.45)
-        : Colors.black.withValues(alpha: 0.42);
+    // Colors for active and inactive items, taken from the shared palette.
+    final selectedItemColor = glass.ink;
+    final unselectedItemColor = glass.inkMuted;
 
     return SafeArea(
       top: false,
@@ -141,200 +145,254 @@ class _FloatingDockNavBarState extends State<FloatingDockNavBar>
                 decoration: BoxDecoration(
                   color: dockBgColor,
                   borderRadius: BorderRadius.circular(28.0),
-                  border: Border.all(
-                    color: dockBorderColor,
-                    width: 0.8,
-                  ),
+                  border: Border.all(color: dockBorderColor, width: 0.8),
                 ),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    const horizontalPadding = 6.0;
-                    const nominalHeight = 54.0;
-                    const dockHeight = 64.0;
-                    final totalWidth = constraints.maxWidth;
-                    final contentWidth = totalWidth - (horizontalPadding * 2);
-                    final count = widget.items.isEmpty ? 1 : widget.items.length;
-                    final itemWidth = contentWidth / count;
-                    const pillInset = 2.0;
-                    final standardWidth = math.max(0.0, itemWidth - (pillInset * 2));
-
-                    double posForIndex(double idx) {
-                      return horizontalPadding + (idx * itemWidth) + pillInset;
-                    }
-
-                    return AnimatedBuilder(
-                      animation: _controller,
-                      builder: (context, _) {
-                        final t = _controller.value;
-                        final movingRight = _targetPosIndex >= _startPosIndex;
-                        final distance = (_targetPosIndex - _startPosIndex).abs();
-
-                        final double leadingProgress;
-                        final double trailingProgress;
-
-                        if (distance == 0.0 || t >= 1.0) {
-                          leadingProgress = 1.0;
-                          trailingProgress = 1.0;
-                        } else {
-                          // Liquid stretch: leading edge rushes forward like honey, trailing edge lags with viscosity
-                          leadingProgress = const Interval(
-                            0.0,
-                            0.72,
-                            curve: Curves.easeOutCubic,
-                          ).transform(t);
-                          trailingProgress = const Interval(
-                            0.18,
-                            1.0,
-                            curve: Curves.easeOutCubic,
-                          ).transform(t);
-                        }
-
-                        final double pillLeft;
-                        final double pillRight;
-
-                        if (movingRight) {
-                          final startL = posForIndex(_startPosIndex);
-                          final targetL = posForIndex(_targetPosIndex);
-                          final delta = targetL - startL;
-                          pillRight = startL + standardWidth + (delta * leadingProgress);
-                          pillLeft = startL + (delta * trailingProgress);
-                        } else {
-                          final startL = posForIndex(_startPosIndex);
-                          final targetL = posForIndex(_targetPosIndex);
-                          final delta = startL - targetL;
-                          pillLeft = startL - (delta * leadingProgress);
-                          pillRight = startL + standardWidth - (delta * trailingProgress);
-                        }
-
-                        final pillWidth = math.max(standardWidth, pillRight - pillLeft);
-
-                        // Track virtual position for fluid interrupted transitions
-                        final pillCenter = pillLeft + (pillWidth / 2.0);
-                        _currentVirtualPos =
-                            (pillCenter - horizontalPadding - (standardWidth / 2.0)) / itemWidth;
-
-                        // Liquid honey squash & stretch: thins out slightly while stretching horizontally
-                        final stretchFactor =
-                            standardWidth > 0 ? (pillWidth / standardWidth) : 1.0;
-                        final heightScale =
-                            (1.0 / math.sqrt(stretchFactor)).clamp(0.84, 1.0);
-                        final currentHeight = nominalHeight * heightScale;
-                        final verticalInset = (dockHeight - currentHeight) / 2.0;
-
-                        return Stack(
-                          children: [
-                            // Liquid morphing pill highlight
-                            if (widget.items.isNotEmpty)
-                              Positioned(
-                                key: const ValueKey('dock_sliding_pill'),
-                                left: pillLeft,
-                                top: verticalInset,
-                                bottom: verticalInset,
-                                width: pillWidth,
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: pillColor,
-                                    borderRadius:
-                                        BorderRadius.circular(currentHeight / 2.0),
-                                    border: Border.all(
-                                      color: pillBorderColor,
-                                      width: 0.8,
-                                    ),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withValues(
-                                          alpha: isDark ? 0.20 : 0.08,
-                                        ),
-                                        blurRadius: 10.0,
-                                        offset: const Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-
-                            // Interactive items row
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: horizontalPadding,
-                              ),
-                              child: Row(
-                                children: List.generate(widget.items.length, (index) {
-                                  final item = widget.items[index];
-                                  final tabCenter =
-                                      posForIndex(index.toDouble()) + (standardWidth / 2.0);
-
-                                  // Distance from liquid pill center for smooth color and scale transition
-                                  final distanceInItems =
-                                      (pillCenter - tabCenter).abs() / itemWidth;
-                                  final selectionProgress =
-                                      (1.0 - (distanceInItems * 1.15)).clamp(0.0, 1.0);
-
-                                  final itemColor = Color.lerp(
-                                    unselectedItemColor,
-                                    selectedItemColor,
-                                    selectionProgress,
-                                  )!;
-
-                                  final scale = 1.0 + (0.08 * selectionProgress);
-
-                                  return Expanded(
-                                    child: Material(
-                                      color: Colors.transparent,
-                                      child: InkWell(
-                                        borderRadius: BorderRadius.circular(22.0),
-                                        splashColor: Colors.transparent,
-                                        highlightColor: Colors.transparent,
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          widget.onItemTapped(index);
-                                        },
-                                        child: Center(
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            children: [
-                                              KeyedSubtree(
-                                                key: item.key,
-                                                child: Transform.scale(
-                                                  scale: scale,
-                                                  child: Icon(
-                                                    item.icon,
-                                                    size: 21.0,
-                                                    color: itemColor,
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(height: 2.0),
-                                              FittedBox(
-                                                fit: BoxFit.scaleDown,
-                                                child: Text(
-                                                  item.label,
-                                                  maxLines: 1,
-                                                  style: TextStyle(
-                                                    fontSize: 9.5,
-                                                    fontWeight: selectionProgress > 0.5
-                                                        ? FontWeight.w700
-                                                        : FontWeight.w500,
-                                                    color: itemColor,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                }),
+                child: Stack(
+                  children: [
+                    // Specular rim highlight along the top edge, per the
+                    // Liquid Glass report §2.5. A cheap static sheen — no
+                    // gravity sensor, no per-frame shader.
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(28.0),
+                            border: Border(
+                              top: BorderSide(
+                                color: glass.highlight,
+                                width: 1.1,
                               ),
                             ),
-                          ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        const horizontalPadding = 6.0;
+                        const nominalHeight = 54.0;
+                        const dockHeight = 64.0;
+                        final totalWidth = constraints.maxWidth;
+                        final contentWidth =
+                            totalWidth - (horizontalPadding * 2);
+                        final count = widget.items.isEmpty
+                            ? 1
+                            : widget.items.length;
+                        final itemWidth = contentWidth / count;
+                        const pillInset = 2.0;
+                        final standardWidth = math.max(
+                          0.0,
+                          itemWidth - (pillInset * 2),
+                        );
+
+                        double posForIndex(double idx) {
+                          return horizontalPadding +
+                              (idx * itemWidth) +
+                              pillInset;
+                        }
+
+                        return AnimatedBuilder(
+                          animation: _controller,
+                          builder: (context, _) {
+                            final t = _controller.value;
+                            final movingRight =
+                                _targetPosIndex >= _startPosIndex;
+                            final distance = (_targetPosIndex - _startPosIndex)
+                                .abs();
+
+                            final double leadingProgress;
+                            final double trailingProgress;
+
+                            if (distance == 0.0 || t >= 1.0) {
+                              leadingProgress = 1.0;
+                              trailingProgress = 1.0;
+                            } else {
+                              // Liquid stretch: leading edge rushes forward like honey, trailing edge lags with viscosity
+                              leadingProgress = const Interval(
+                                0.0,
+                                0.72,
+                                curve: Curves.easeOutCubic,
+                              ).transform(t);
+                              trailingProgress = const Interval(
+                                0.18,
+                                1.0,
+                                curve: Curves.easeOutCubic,
+                              ).transform(t);
+                            }
+
+                            final double pillLeft;
+                            final double pillRight;
+
+                            if (movingRight) {
+                              final startL = posForIndex(_startPosIndex);
+                              final targetL = posForIndex(_targetPosIndex);
+                              final delta = targetL - startL;
+                              pillRight =
+                                  startL +
+                                  standardWidth +
+                                  (delta * leadingProgress);
+                              pillLeft = startL + (delta * trailingProgress);
+                            } else {
+                              final startL = posForIndex(_startPosIndex);
+                              final targetL = posForIndex(_targetPosIndex);
+                              final delta = startL - targetL;
+                              pillLeft = startL - (delta * leadingProgress);
+                              pillRight =
+                                  startL +
+                                  standardWidth -
+                                  (delta * trailingProgress);
+                            }
+
+                            final pillWidth = math.max(
+                              standardWidth,
+                              pillRight - pillLeft,
+                            );
+
+                            // Track virtual position for fluid interrupted transitions
+                            final pillCenter = pillLeft + (pillWidth / 2.0);
+                            _currentVirtualPos =
+                                (pillCenter -
+                                    horizontalPadding -
+                                    (standardWidth / 2.0)) /
+                                itemWidth;
+
+                            // Liquid honey squash & stretch: thins out slightly while stretching horizontally
+                            final stretchFactor = standardWidth > 0
+                                ? (pillWidth / standardWidth)
+                                : 1.0;
+                            final heightScale = (1.0 / math.sqrt(stretchFactor))
+                                .clamp(0.84, 1.0);
+                            final currentHeight = nominalHeight * heightScale;
+                            final verticalInset =
+                                (dockHeight - currentHeight) / 2.0;
+
+                            return Stack(
+                              children: [
+                                // Liquid morphing pill highlight
+                                if (widget.items.isNotEmpty)
+                                  Positioned(
+                                    key: const ValueKey('dock_sliding_pill'),
+                                    left: pillLeft,
+                                    top: verticalInset,
+                                    bottom: verticalInset,
+                                    width: pillWidth,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: pillColor,
+                                        borderRadius: BorderRadius.circular(
+                                          currentHeight / 2.0,
+                                        ),
+                                        border: Border.all(
+                                          color: pillBorderColor,
+                                          width: 0.8,
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: isDark ? 0.20 : 0.08,
+                                            ),
+                                            blurRadius: 10.0,
+                                            offset: const Offset(0, 2),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+
+                                // Interactive items row
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: horizontalPadding,
+                                  ),
+                                  child: Row(
+                                    children: List.generate(widget.items.length, (
+                                      index,
+                                    ) {
+                                      final item = widget.items[index];
+                                      final tabCenter =
+                                          posForIndex(index.toDouble()) +
+                                          (standardWidth / 2.0);
+
+                                      // Distance from liquid pill center for smooth color and scale transition
+                                      final distanceInItems =
+                                          (pillCenter - tabCenter).abs() /
+                                          itemWidth;
+                                      final selectionProgress =
+                                          (1.0 - (distanceInItems * 1.15))
+                                              .clamp(0.0, 1.0);
+
+                                      final itemColor = Color.lerp(
+                                        unselectedItemColor,
+                                        selectedItemColor,
+                                        selectionProgress,
+                                      )!;
+
+                                      final scale =
+                                          1.0 + (0.08 * selectionProgress);
+
+                                      return Expanded(
+                                        child: Material(
+                                          color: Colors.transparent,
+                                          child: InkWell(
+                                            borderRadius: BorderRadius.circular(
+                                              22.0,
+                                            ),
+                                            splashColor: Colors.transparent,
+                                            highlightColor: Colors.transparent,
+                                            onTap: () {
+                                              HapticFeedback.selectionClick();
+                                              widget.onItemTapped(index);
+                                            },
+                                            child: Center(
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment.center,
+                                                children: [
+                                                  KeyedSubtree(
+                                                    key: item.key,
+                                                    child: Transform.scale(
+                                                      scale: scale,
+                                                      child: Icon(
+                                                        item.icon,
+                                                        size: 21.0,
+                                                        color: itemColor,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2.0),
+                                                  FittedBox(
+                                                    fit: BoxFit.scaleDown,
+                                                    child: Text(
+                                                      item.label,
+                                                      maxLines: 1,
+                                                      style: TextStyle(
+                                                        fontSize: 9.5,
+                                                        fontWeight:
+                                                            selectionProgress >
+                                                                0.5
+                                                            ? FontWeight.w700
+                                                            : FontWeight.w500,
+                                                        color: itemColor,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
                         );
                       },
-                    );
-                  },
+                    ),
+                  ],
                 ),
               ),
             ),

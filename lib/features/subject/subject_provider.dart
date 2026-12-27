@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../attendance/attendance_model.dart';
 import '../attendance/attendance_provider.dart';
+import '../attendance/attendance_calculator.dart';
+import '../attendance/attendance_status_style.dart';
 import '../../services/backup_service.dart';
 import '../../services/database_service.dart';
 import '../../services/notification_service.dart';
@@ -798,7 +800,7 @@ class SubjectProvider with ChangeNotifier {
 
   double getAttendancePercentage(Subject subject) {
     final relevantRecords = _attendanceProvider.attendanceRecords
-        .where((r) => r.subjectId == subject.id && r.status != AttendanceStatus.cancelled)
+        .where((r) => r.subjectId == subject.id && r.status.isCountingStatus)
         .toList();
 
     if (relevantRecords.isEmpty) {
@@ -809,7 +811,7 @@ class SubjectProvider with ChangeNotifier {
         .where((r) => r.status == AttendanceStatus.attended)
         .length;
 
-    return (attendedCount / relevantRecords.length) * 100;
+    return AttendanceCalculator.percentage(attendedCount, relevantRecords.length);
   }
 
   List<Subject> getClassesForDate(DateTime date) {
@@ -974,10 +976,66 @@ class SubjectProvider with ChangeNotifier {
     }
   }
 
+  /// Apply [status] to every scheduled lecture of one subject (or all subjects
+  /// when [subjectId] is null) on each date in the inclusive range.
+  ///
+  /// Existing records for the affected subjects/dates are replaced, while
+  /// records outside the range and dates locked by a manual baseline stay
+  /// untouched. Returns the number of lecture records written.
+  Future<int> applyAttendanceStatusToRange({
+    required DateTime startDate,
+    required DateTime endDate,
+    required AttendanceStatus status,
+    String? subjectId,
+  }) async {
+    var normalizedStart = DateTime(startDate.year, startDate.month, startDate.day);
+    final normalizedEnd = DateTime(endDate.year, endDate.month, endDate.day);
+    if (normalizedStart.isAfter(normalizedEnd)) {
+      normalizedStart = normalizedEnd;
+    }
+
+    final scopedSubjects = subjectId == null
+        ? List<Subject>.from(_subjects)
+        : _subjects.where((subject) => subject.id == subjectId).toList();
+    if (scopedSubjects.isEmpty) return 0;
+
+    var written = 0;
+    for (final subject in scopedSubjects) {
+      final records = AttendanceCalculator.buildRangeRecords(
+        subject: subject,
+        startDate: normalizedStart,
+        endDate: normalizedEnd,
+        status: status,
+        effectiveFrom: subject.manualAttendanceOverride?.effectiveFrom,
+      );
+
+      // Nothing scheduled for this subject in the editable range: leave any
+      // existing records alone instead of deleting them.
+      if (records.isEmpty) continue;
+
+      final subjectStart = records
+          .map((record) => record.date)
+          .reduce((a, b) => a.isBefore(b) ? a : b);
+
+      await _attendanceProvider.replaceAttendanceForSubjectRange(
+        subjectId: subject.id,
+        startDate: subjectStart,
+        endDate: normalizedEnd,
+        records: records,
+      );
+      written += records.length;
+    }
+    return written;
+  }
+
   /// Auto-mark all unmarked classes as present at end of day
   /// Only marks classes that don't have any attendance record
   /// Skips if the day is marked as a holiday
   Future<void> autoMarkUnmarkedClassesAsPresent(DateTime date) async {
+    // Sunday is an automatic excluded day; don't auto-mark it present.
+    if (date.weekday == DateTime.sunday) {
+      return;
+    }
     // Skip if day is marked as holiday
     if (_attendanceProvider.isHoliday(date)) {
       return;

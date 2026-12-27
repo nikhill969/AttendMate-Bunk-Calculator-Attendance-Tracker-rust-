@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:device_calendar_plus/device_calendar_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../features/attendance/attendance_model.dart';
+import '../features/attendance/attendance_status_style.dart';
 import '../features/subject/subject_model.dart' as sub;
 import '../features/semester/semester_model.dart';
 import 'database_service.dart';
@@ -340,7 +340,7 @@ class SystemCalendarService {
                   record.date.month == anchorDate.month &&
                   record.date.day == anchorDate.day &&
                   (record.slotKey == null || record.slotKey == slot.slotKey || record.slotKey!.isEmpty) &&
-                  record.status == AttendanceStatus.cancelled) {
+                  record.status.isExcludedFromAttendance) {
                 isSlotCancelled = true;
                 break;
               }

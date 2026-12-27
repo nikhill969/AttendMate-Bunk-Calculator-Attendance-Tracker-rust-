@@ -3,9 +3,8 @@ import 'package:provider/provider.dart';
 
 import '../../utils/responsive_scale.dart';
 import '../../utils/snackbar_utils.dart';
-import '../../utils/string_extension.dart';
+import '../calendar/calendar_screen.dart';
 import '../semester/semester_provider.dart';
-import '../settings/time_format_provider.dart';
 import '../tutorial/tutorial_controller.dart';
 import 'add_subject_screen.dart';
 import 'edit_subject_screen.dart';
@@ -43,7 +42,6 @@ class _SubjectScreenState extends State<SubjectScreen> {
     final rs = context.rs;
     final subjectProvider = Provider.of<SubjectProvider>(context);
     final semesterProvider = Provider.of<SemesterProvider>(context);
-    final timeFormatProvider = Provider.of<TimeFormatProvider>(context);
     final allSubjects = subjectProvider.subjects;
     final bool semesterEnded = semesterProvider.hasSemesterEnded;
     _syncCollapsedState(allSubjects);
@@ -112,13 +110,11 @@ class _SubjectScreenState extends State<SubjectScreen> {
                   itemCount: filteredSubjects.length,
                   itemBuilder: (context, index) {
                     final subject = filteredSubjects[index];
-                    final sortedSchedule = _sortedSchedule(subject.activeSchedule);
                     final isExpanded = !_collapsedSubjectIds.contains(subject.id);
 
                     return _SubjectCardItem(
                       key: ValueKey(subject.id),
                       subject: subject,
-                      sortedSchedule: sortedSchedule,
                       isExpanded: isExpanded,
                       onExpansionChanged: (expanded) {
                         setState(() {
@@ -140,27 +136,12 @@ class _SubjectScreenState extends State<SubjectScreen> {
                         );
                       },
                       onDelete: () => _showDeleteConfirmation(context, subjectProvider, subject),
-                      timeFormatProvider: timeFormatProvider,
                     );
                   },
                 ),
         ),
       ],
     );
-  }
-
-  List<TimeSlot> _sortedSchedule(List<TimeSlot> schedule) {
-    final sortedSchedule = List<TimeSlot>.from(schedule);
-    sortedSchedule.sort((a, b) {
-      final dayCompare = a.day.index.compareTo(b.day.index);
-      if (dayCompare != 0) return dayCompare;
-      return _timeToDouble(a).compareTo(_timeToDouble(b));
-    });
-    return sortedSchedule;
-  }
-
-  double _timeToDouble(TimeSlot slot) {
-    return slot.startTime.hour + (slot.startTime.minute / 60.0);
   }
 
   void _showDeleteConfirmation(BuildContext context, SubjectProvider provider, Subject subject) {
@@ -468,24 +449,20 @@ class _SubjectScreenState extends State<SubjectScreen> {
 
 class _SubjectCardItem extends StatefulWidget {
   final Subject subject;
-  final List<TimeSlot> sortedSchedule;
   final bool isExpanded;
   final ValueChanged<bool> onExpansionChanged;
   final bool semesterEnded;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
-  final TimeFormatProvider timeFormatProvider;
 
   const _SubjectCardItem({
     super.key,
     required this.subject,
-    required this.sortedSchedule,
     required this.isExpanded,
     required this.onExpansionChanged,
     required this.semesterEnded,
     required this.onEdit,
     required this.onDelete,
-    required this.timeFormatProvider,
   });
 
   @override
@@ -497,15 +474,18 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
   late final AnimationController _controller;
   late final Animation<double> _iconTurns;
   late final Animation<double> _heightFactor;
+  bool _showCalendar = false;
 
   @override
   void initState() {
     super.initState();
+    _showCalendar = widget.isExpanded;
     _controller = AnimationController(
       duration: const Duration(milliseconds: 200),
       vsync: this,
       value: widget.isExpanded ? 1.0 : 0.0,
     );
+    _controller.addStatusListener(_handleAnimationStatus);
     _iconTurns = _controller.drive(
       Tween<double>(begin: 0.0, end: 0.5).chain(
         CurveTween(curve: Curves.easeInOut),
@@ -521,6 +501,7 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
     super.didUpdateWidget(oldWidget);
     if (widget.isExpanded != oldWidget.isExpanded) {
       if (widget.isExpanded) {
+        _showCalendar = true;
         _controller.forward();
       } else {
         _controller.reverse();
@@ -528,8 +509,19 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
     }
   }
 
+  void _handleAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && _showCalendar && mounted) {
+      // Dispose the embedded calendar once the collapse animation finishes so
+      // collapsed cards never keep a CalendarScreen alive.
+      setState(() {
+        _showCalendar = false;
+      });
+    }
+  }
+
   @override
   void dispose() {
+    _controller.removeStatusListener(_handleAnimationStatus);
     _controller.dispose();
     super.dispose();
   }
@@ -537,6 +529,9 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
   void _handleTap() {
     final newExpanded = !widget.isExpanded;
     if (newExpanded) {
+      setState(() {
+        _showCalendar = true;
+      });
       _controller.forward();
     } else {
       _controller.reverse();
@@ -549,7 +544,6 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
     final rs = context.rs;
     final isDarkMode = Theme.of(context).brightness == Brightness.dark;
     final subject = widget.subject;
-    final sortedSchedule = widget.sortedSchedule;
 
     return Card(
       elevation: isDarkMode ? 0 : 1,
@@ -655,60 +649,30 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
                   child: child,
                 );
               },
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: rs.width(14),
-                  right: rs.width(14),
-                  bottom: rs.height(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Divider(
-                      height: rs.height(12),
-                      thickness: 1,
-                      color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
-                    ),
-                    SizedBox(height: rs.height(4)),
-                    if (sortedSchedule.isNotEmpty)
-                      Wrap(
-                        spacing: rs.width(4),
-                        runSpacing: rs.height(3),
-                        children: sortedSchedule.map((timeSlot) {
-                          final dayLabel = timeSlot.isExtra && timeSlot.specificDate != null
-                              ? 'Extra ${timeSlot.specificDate!.day}/${timeSlot.specificDate!.month}'
-                              : timeSlot.specificDate == null
-                                  ? timeSlot.day.name.capitalize().substring(0, 3)
-                                  : '${timeSlot.day.name.capitalize().substring(0, 3)} ${timeSlot.specificDate!.day}/${timeSlot.specificDate!.month}';
-                          final room = subject.getEffectiveRoom(timeSlot);
-                          final roomText = room != null ? ' • $room' : '';
-                          return Chip(
-                            label: Text(
-                              '$dayLabel: ${timeSlot.formatTimeRange(widget.timeFormatProvider.timeFormat)}$roomText',
-                              style: TextStyle(fontSize: rs.font(10)),
-                            ),
-                            backgroundColor: subject.color.withAlpha(50),
-                            padding: rs.insetsSymmetric(horizontal: 2),
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          );
-                        }).toList(),
-                      )
-                    else
-                      Padding(
-                        padding: EdgeInsets.symmetric(vertical: rs.height(4)),
-                        child: Text(
-                          'No schedule configured for this subject.',
-                          style: TextStyle(
-                            fontSize: rs.font(11),
-                            color: Theme.of(context).textTheme.bodySmall?.color,
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
+              child: _showCalendar
+                  ? Padding(
+                      padding: EdgeInsets.only(
+                        left: rs.width(14),
+                        right: rs.width(14),
+                        bottom: rs.height(12),
                       ),
-                  ],
-                ),
-              ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Divider(
+                            height: rs.height(12),
+                            thickness: 1,
+                            color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                          ),
+                          CalendarScreen(
+                            key: ValueKey('subject-calendar-${subject.id}'),
+                            subjectId: subject.id,
+                            embedded: true,
+                          ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
           ),
         ],
@@ -716,4 +680,3 @@ class _SubjectCardItemState extends State<_SubjectCardItem>
     );
   }
 }
-

@@ -5,6 +5,7 @@ import '../../services/backup_service.dart';
 import '../../services/database_service.dart';
 import '../../services/notification_service.dart';
 import 'attendance_model.dart';
+import 'attendance_status_style.dart';
 import '../planner/planned_leave_model.dart';
 import '../subject/subject_model.dart';
 
@@ -15,6 +16,34 @@ class AttendanceProvider with ChangeNotifier {
 
   List<Attendance> get attendanceRecords => _attendanceRecords;
   bool get isLoading => _isLoading;
+
+  bool _shouldCancelPreClassReminder(AttendanceStatus status) {
+    return status == AttendanceStatus.absent ||
+        status == AttendanceStatus.plannedAbsent ||
+        status.isExcludedFromAttendance;
+  }
+
+  Future<void> _cancelRemindersForRecords(List<Attendance> records) async {
+    try {
+      final notifService = NotificationService();
+      for (final record in records) {
+        await notifService.cancelEndOfClassReminder(
+          subjectId: record.subjectId,
+          date: record.date,
+          slotKey: record.slotKey,
+        );
+        if (_shouldCancelPreClassReminder(record.status)) {
+          await notifService.cancelPreClassReminder(
+            subjectId: record.subjectId,
+            date: record.date,
+            slotKey: record.slotKey,
+          );
+        }
+      }
+    } catch (e) {
+      // Silently fail - notification cancellation error
+    }
+  }
 
   AttendanceProvider() {
     _loadAttendance();
@@ -66,25 +95,7 @@ class AttendanceProvider with ChangeNotifier {
       await _databaseService.saveSingleAttendance(newRecord);
       await BackupService().notifyDataChanged();
 
-      try {
-        final notifService = NotificationService();
-        await notifService.cancelEndOfClassReminder(
-          subjectId: subjectId,
-          date: date,
-          slotKey: slotKey,
-        );
-        if (status == AttendanceStatus.absent ||
-            status == AttendanceStatus.cancelled ||
-            status == AttendanceStatus.plannedAbsent) {
-          await notifService.cancelPreClassReminder(
-            subjectId: subjectId,
-            date: date,
-            slotKey: slotKey,
-          );
-        }
-      } catch (e) {
-        // Silently fail - notification cancellation error
-      }
+      await _cancelRemindersForRecords([newRecord]);
 
       notifyListeners();
     } catch (e) {
@@ -107,27 +118,7 @@ class AttendanceProvider with ChangeNotifier {
       await _databaseService.saveMultipleAttendanceIncremental(records);
       await BackupService().notifyDataChanged();
 
-      try {
-        final notifService = NotificationService();
-        for (final record in records) {
-          await notifService.cancelEndOfClassReminder(
-            subjectId: record.subjectId,
-            date: record.date,
-            slotKey: record.slotKey,
-          );
-          if (record.status == AttendanceStatus.absent ||
-              record.status == AttendanceStatus.cancelled ||
-              record.status == AttendanceStatus.plannedAbsent) {
-            await notifService.cancelPreClassReminder(
-              subjectId: record.subjectId,
-              date: record.date,
-              slotKey: record.slotKey,
-            );
-          }
-        }
-      } catch (e) {
-        // Silently fail - notification cancellation error
-      }
+      await _cancelRemindersForRecords(records);
 
       notifyListeners();
     } catch (e) {
@@ -161,15 +152,55 @@ class AttendanceProvider with ChangeNotifier {
   }
 
   bool isHoliday(DateTime date) {
-    // A day is a holiday if all records for that day are 'cancelled'
-    final recordsForDay = _attendanceRecords.where((record) => record.date == date).toList();
+    // A day is an excluded/holiday day when every record for that day is an
+    // excluded status (Holiday, Sunday, Preparation Leave or an exam).
+    final target = DateTime(date.year, date.month, date.day);
+    final recordsForDay = _attendanceRecords.where((record) {
+      return DateTime(record.date.year, record.date.month, record.date.day) == target;
+    }).toList();
     if (recordsForDay.isEmpty) return false;
-    return recordsForDay.every((record) => record.status == AttendanceStatus.cancelled);
+    return recordsForDay.every((record) => record.status.isExcludedFromAttendance);
   }
 
   Future<void> deleteRecordsForSubject(String subjectId) async {
     _attendanceRecords.removeWhere((record) => record.subjectId == subjectId);
     await _databaseService.deleteAttendanceForSubject(subjectId);
+    notifyListeners();
+  }
+
+  /// Replace every attendance record for [subjectId] on dates in the inclusive
+  /// range [startDate]..[endDate] with [records].
+  ///
+  /// Used by the date-range status action (Preparation Leave / exams / holiday).
+  /// Records outside the range are never touched.
+  Future<void> replaceAttendanceForSubjectRange({
+    required String subjectId,
+    required DateTime startDate,
+    required DateTime endDate,
+    required List<Attendance> records,
+  }) async {
+    final normalizedStart = DateTime(startDate.year, startDate.month, startDate.day);
+    final normalizedEnd = DateTime(endDate.year, endDate.month, endDate.day);
+    _attendanceRecords.removeWhere((record) {
+      if (record.subjectId != subjectId) return false;
+      final recordDate = DateTime(record.date.year, record.date.month, record.date.day);
+      return !recordDate.isBefore(normalizedStart) && !recordDate.isAfter(normalizedEnd);
+    });
+
+    for (final record in records) {
+      _attendanceRecords.add(record);
+    }
+
+    await _databaseService.deleteAttendanceForSubjectInRange(
+      subjectId,
+      normalizedStart,
+      normalizedEnd,
+    );
+    if (records.isNotEmpty) {
+      await _databaseService.saveMultipleAttendanceIncremental(records);
+      await BackupService().notifyDataChanged();
+    }
+    await _cancelRemindersForRecords(records);
     notifyListeners();
   }
 
@@ -228,6 +259,12 @@ class AttendanceProvider with ChangeNotifier {
       final end = DateTime(leave.endDate.year, leave.endDate.month, leave.endDate.day);
 
       while (!current.isAfter(end)) {
+        // Sunday is an automatic excluded day; planned-leave sync should not
+        // create explicit absent records that would override it.
+        if (current.weekday == DateTime.sunday) {
+          current = current.add(const Duration(days: 1));
+          continue;
+        }
         for (final subject in subjects) {
           if (leave.affectedSubjectIds.isNotEmpty && !leave.affectedSubjectIds.contains(subject.id)) {
             continue;

@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../features/attendance/attendance_model.dart';
+import '../../features/attendance/attendance_calculator.dart';
 import '../../features/attendance/attendance_provider.dart';
+import '../../features/attendance/attendance_status_style.dart';
 import '../../features/planner/planned_leave_model.dart';
 import '../../features/semester/semester_provider.dart';
 import '../../features/settings/time_format_provider.dart';
@@ -15,10 +17,26 @@ import '../../utils/snackbar_utils.dart';
 import '../home/add_extra_class_sheet.dart';
 import '../tutorial/tutorial_controller.dart';
 import '../tutorial/tutorial_overlay.dart';
+import 'calendar_range_dialog.dart';
+import 'calendar_status_picker.dart';
 import 'calendar_utils.dart';
 
+/// Which planning overlay (if any) is active in the embedded subject calendar.
+enum CalendarBunkMode { none, canBunk, simulate }
+
 class CalendarScreen extends StatefulWidget {
-  const CalendarScreen({super.key});
+  const CalendarScreen({
+    super.key,
+    this.subjectId,
+    this.embedded = false,
+  });
+
+  /// When [embedded] is true the calendar is filtered to this subject and
+  /// rendered inline (no Scaffold/AppBar/TutorialOverlay).
+  final String? subjectId;
+
+  /// Embedded subject mode used inside expanded Subjects / Bunk Meter cards.
+  final bool embedded;
 
   @override
   State<CalendarScreen> createState() => _CalendarScreenState();
@@ -32,6 +50,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
   List<DateTime> _monthPages = [];
   List<PlannedLeave> _plannedLeaves = [];
 
+  // Embedded subject calendar state (never persisted).
+  DateTime? _embeddedSelectedDate;
+  CalendarBunkMode _bunkMode = CalendarBunkMode.none;
+  final Set<String> _plannedBunkKeys = <String>{};
+
   final GlobalKey _calendarHeaderKey = GlobalKey();
   final GlobalKey _calendarLegendKey = GlobalKey();
   final GlobalKey _calendarGridKey = GlobalKey();
@@ -42,12 +65,28 @@ class _CalendarScreenState extends State<CalendarScreen> {
     _selectedMonth = DateTime.now();
     _loadPlannedLeaves();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        final tutorialController = Provider.of<TutorialController>(context, listen: false);
-        tutorialController.addListener(_onTutorialStepChanged);
+    if (!widget.embedded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          final tutorialController = Provider.of<TutorialController>(context, listen: false);
+          tutorialController.addListener(_onTutorialStepChanged);
+        }
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant CalendarScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.subjectId != widget.subjectId ||
+        oldWidget.embedded != widget.embedded) {
+      _embeddedSelectedDate = null;
+      _bunkMode = CalendarBunkMode.none;
+      _plannedBunkKeys.clear();
+      if (widget.embedded) {
+        _selectedMonth = DateTime.now();
       }
-    });
+    }
   }
 
   void _onTutorialStepChanged() {
@@ -64,7 +103,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
       setState(() {
         _plannedLeaves = leaves;
       });
-      if (leaves.isNotEmpty) {
+      // Embedded mode is read-only: planned leaves are loaded for display only
+      // and never auto-marked from inside an expanded subject card.
+      if (!widget.embedded && leaves.isNotEmpty) {
         final subjectProvider = Provider.of<SubjectProvider>(context, listen: false);
         final attendanceProvider = Provider.of<AttendanceProvider>(context, listen: false);
         if (subjectProvider.subjects.isNotEmpty) {
@@ -97,20 +138,30 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final tutorialController = Provider.of<TutorialController>(context, listen: false);
-    tutorialController.registerKey('key_calendar_header', _calendarHeaderKey);
-    tutorialController.registerKey('key_calendar_legend', _calendarLegendKey);
-    tutorialController.registerKey('key_calendar_grid', _calendarGridKey);
-
     final semesterProvider = Provider.of<SemesterProvider>(context);
     final subjectProvider = Provider.of<SubjectProvider>(context);
     final attendanceProvider = Provider.of<AttendanceProvider>(context);
 
     if (semesterProvider.semester == null) {
+      if (widget.embedded) {
+        return Container(
+          padding: const EdgeInsets.all(12),
+          child: const Text('Semester not set'),
+        );
+      }
       return const Scaffold(
         body: Center(child: Text('Semester not set')),
       );
     }
+
+    if (widget.embedded) {
+      return _buildEmbedded(context);
+    }
+
+    final tutorialController = Provider.of<TutorialController>(context, listen: false);
+    tutorialController.registerKey('key_calendar_header', _calendarHeaderKey);
+    tutorialController.registerKey('key_calendar_legend', _calendarLegendKey);
+    tutorialController.registerKey('key_calendar_grid', _calendarGridKey);
 
     final startDate = semesterProvider.semester!.startDate;
     final endDate = semesterProvider.semester!.endDate;
@@ -143,6 +194,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
           elevation: 0,
           centerTitle: false,
           actions: [
+            if (!semesterProvider.hasSemesterEnded)
+              IconButton(
+                icon: const Icon(Icons.date_range_rounded),
+                tooltip: 'Apply status to date range',
+                onPressed: () => _openRangeDialog(),
+              ),
             if (!isShowingTodayMonth)
               IconButton(
                 icon: const Icon(Icons.today_rounded),
@@ -227,6 +284,1783 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
   bool _isSameMonthYear(DateTime first, DateTime second) {
     return first.year == second.year && first.month == second.month;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Embedded subject calendar
+  // ---------------------------------------------------------------------------
+
+  Widget _buildEmbedded(BuildContext context) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final semesterProvider = Provider.of<SemesterProvider>(context);
+    final subjectProvider = Provider.of<SubjectProvider>(context);
+    final attendanceProvider = Provider.of<AttendanceProvider>(context);
+    final timeFormatProvider = Provider.of<TimeFormatProvider>(context);
+    final semester = semesterProvider.semester!;
+    final semesterEnded = semesterProvider.hasSemesterEnded;
+    if (semesterEnded && _bunkMode != CalendarBunkMode.none) {
+      // Archived semesters are view-only: drop any local simulation state.
+      _bunkMode = CalendarBunkMode.none;
+      _plannedBunkKeys.clear();
+    }
+
+    final subject = subjectProvider.subjects
+        .cast<Subject?>()
+        .firstWhere(
+          (candidate) => candidate?.id == widget.subjectId,
+          orElse: () => null,
+        );
+
+    if (subject == null) {
+      return _buildEmbeddedNotice(
+        context,
+        icon: Icons.event_busy_rounded,
+        message: 'Subject not available.',
+      );
+    }
+    if (subject.schedule.isEmpty) {
+      return _buildEmbeddedNotice(
+        context,
+        icon: Icons.event_busy_rounded,
+        message: 'No schedule configured for this subject.',
+      );
+    }
+
+    final now = DateTime.now();
+    final evaluation = AttendanceCalculator.evaluateSubject(
+      subject: subject,
+      attendanceRecords: attendanceProvider.attendanceRecords,
+      semester: semester,
+      now: now,
+      targetPercentage: 75,
+      plannedBunkKeys: _plannedBunkKeys,
+    );
+
+    final startDate = DateTime(
+      semester.startDate.year,
+      semester.startDate.month,
+      semester.startDate.day,
+    );
+    final endDate = DateTime(
+      semester.endDate.year,
+      semester.endDate.month,
+      semester.endDate.day,
+    );
+    final startMonth = DateTime(startDate.year, startDate.month, 1);
+    final endMonth = DateTime(endDate.year, endDate.month, 1);
+    final selectedMonthOnly =
+        DateTime(_selectedMonth.year, _selectedMonth.month, 1);
+    if (selectedMonthOnly.isBefore(startMonth)) {
+      _selectedMonth = startMonth;
+    } else if (selectedMonthOnly.isAfter(endMonth)) {
+      _selectedMonth = endMonth;
+    }
+    final month = DateTime(_selectedMonth.year, _selectedMonth.month, 1);
+    final firstDayOfMonth = DateTime(month.year, month.month, 1);
+    final lastDayOfMonth = DateTime(month.year, month.month + 1, 0);
+    final displayStart =
+        firstDayOfMonth.isBefore(startDate) ? startDate : firstDayOfMonth;
+    final displayEnd =
+        lastDayOfMonth.isAfter(endDate) ? endDate : lastDayOfMonth;
+
+    if (displayStart.isAfter(displayEnd)) {
+      return _buildEmbeddedNotice(
+        context,
+        icon: Icons.event_busy_rounded,
+        message: 'No calendar days in this semester.',
+      );
+    }
+
+    if (_embeddedSelectedDate == null ||
+        _embeddedSelectedDate!.isBefore(displayStart) ||
+        _embeddedSelectedDate!.isAfter(displayEnd)) {
+      _embeddedSelectedDate = _defaultEmbeddedSelectedDate(
+        evaluation,
+        displayStart,
+        displayEnd,
+        now,
+      );
+    }
+    final selectedDate = _embeddedSelectedDate!;
+    final selectedLectures = evaluation.lecturesOn(selectedDate);
+
+    return Container(
+      key: const ValueKey('subject-calendar-embedded'),
+      padding: EdgeInsets.all(rs.scale(12)),
+      decoration: BoxDecoration(
+        color: isDark
+            ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.26)
+            : theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(rs.scale(16)),
+        border: Border.all(
+          color: theme.dividerColor.withValues(alpha: 0.16),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildEmbeddedMetrics(context, evaluation),
+          if (semesterEnded) ...[
+            SizedBox(height: rs.height(8)),
+            _buildEmbeddedReadOnlyNote(context),
+          ],
+          SizedBox(height: rs.height(10)),
+          _buildEmbeddedModeToggles(context, readOnly: semesterEnded),
+          if (_bunkMode != CalendarBunkMode.none) ...[
+            SizedBox(height: rs.height(8)),
+            _buildEmbeddedModeSummary(context, evaluation),
+          ],
+          SizedBox(height: rs.height(8)),
+          _buildEmbeddedLegend(context),
+          SizedBox(height: rs.height(8)),
+          _buildEmbeddedMonthHeader(
+            context,
+            month: month,
+            startMonth: startMonth,
+            endMonth: endMonth,
+            startDate: startDate,
+            endDate: endDate,
+          ),
+          SizedBox(height: rs.height(6)),
+          _buildCalendarGrid(
+            month,
+            startDate,
+            endDate,
+            [subject],
+            attendanceProvider.attendanceRecords,
+            embedded: true,
+            selectedDate: selectedDate,
+            evaluation: evaluation,
+            bunkMode: _bunkMode,
+            onSelectDate: _selectEmbeddedDate,
+          ),
+          SizedBox(height: rs.height(8)),
+          _buildEmbeddedSelectedDay(
+            context,
+            subject: subject,
+            evaluation: evaluation,
+            selectedDate: selectedDate,
+            lectures: selectedLectures,
+            attendanceProvider: attendanceProvider,
+            timeFormatProvider: timeFormatProvider,
+            readOnly: semesterEnded,
+          ),
+          SizedBox(height: rs.height(8)),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('calendar-apply-range-button'),
+              style: OutlinedButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(rs.scale(12)),
+                ),
+                padding: EdgeInsets.symmetric(
+                  horizontal: rs.width(12),
+                  vertical: rs.height(8),
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: semesterEnded
+                  ? null
+                  : () => _openRangeDialog(
+                        initialSubjectId: subject.id,
+                        initialDate: selectedDate,
+                        enforceSemesterEnded: true,
+                      ),
+              icon: Icon(Icons.date_range_rounded, size: rs.scale(16)),
+              label: Text(
+                'Apply to range',
+                style: TextStyle(
+                  fontSize: rs.font(12),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmbeddedNotice(
+    BuildContext context, {
+    required IconData icon,
+    required String message,
+  }) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    return Container(
+      padding: EdgeInsets.all(rs.scale(12)),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+        borderRadius: BorderRadius.circular(rs.scale(14)),
+        border: Border.all(color: theme.dividerColor.withValues(alpha: 0.15)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: rs.scale(18),
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+          ),
+          SizedBox(width: rs.width(8)),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: rs.font(12),
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmbeddedReadOnlyNote(BuildContext context) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final textColor = _overlayTextColor(context, AttendanceOverlayColors.fixed);
+    return Container(
+      key: const ValueKey('calendar-read-only-note'),
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(8),
+        vertical: rs.height(6),
+      ),
+      decoration: BoxDecoration(
+        color: AttendanceOverlayColors.fixed.withValues(
+          alpha: isDark ? 0.22 : 0.08,
+        ),
+        borderRadius: BorderRadius.circular(rs.scale(10)),
+        border: Border.all(
+          color: AttendanceOverlayColors.fixed.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.lock_outline_rounded,
+            size: rs.scale(14),
+            color: textColor,
+          ),
+          SizedBox(width: rs.width(5)),
+          Expanded(
+            child: Text(
+              'Semester ended — read-only',
+              style: TextStyle(
+                fontSize: rs.font(11),
+                fontWeight: FontWeight.w700,
+                color: textColor,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  DateTime _defaultEmbeddedSelectedDate(
+    AttendanceEvaluation evaluation,
+    DateTime displayStart,
+    DateTime displayEnd,
+    DateTime now,
+  ) {
+    final today = DateTime(now.year, now.month, now.day);
+    if (!today.isBefore(displayStart) && !today.isAfter(displayEnd)) {
+      return today;
+    }
+    var date = displayStart;
+    while (!date.isAfter(displayEnd)) {
+      if (evaluation.lecturesOn(date).isNotEmpty) {
+        return date;
+      }
+      date = DateTime(date.year, date.month, date.day + 1);
+    }
+    return displayStart;
+  }
+
+  void _selectEmbeddedDate(DateTime date) {
+    final normalized = DateTime(date.year, date.month, date.day);
+    if (_embeddedSelectedDate != null &&
+        CalendarUtils.isSameDay(_embeddedSelectedDate!, normalized)) {
+      return;
+    }
+    setState(() {
+      _embeddedSelectedDate = normalized;
+    });
+  }
+
+  void _changeEmbeddedMonth(
+    int delta,
+    DateTime startMonth,
+    DateTime endMonth,
+  ) {
+    final current = DateTime(_selectedMonth.year, _selectedMonth.month, 1);
+    var target = DateTime(current.year, current.month + delta, 1);
+    if (target.isBefore(startMonth)) target = startMonth;
+    if (target.isAfter(endMonth)) target = endMonth;
+    if (_isSameMonthYear(target, current)) return;
+    setState(() {
+      _selectedMonth = target;
+      _embeddedSelectedDate = null;
+    });
+  }
+
+  void _goToTodayEmbedded(DateTime startDate, DateTime endDate) {
+    final now = DateTime.now();
+    final todayMonth = DateTime(now.year, now.month, 1);
+    final startMonth = DateTime(startDate.year, startDate.month, 1);
+    final endMonth = DateTime(endDate.year, endDate.month, 1);
+    var targetMonth = todayMonth;
+    if (targetMonth.isBefore(startMonth)) targetMonth = startMonth;
+    if (targetMonth.isAfter(endMonth)) targetMonth = endMonth;
+    setState(() {
+      _selectedMonth = targetMonth;
+      _embeddedSelectedDate = null;
+    });
+  }
+
+  void _setBunkMode(CalendarBunkMode mode) {
+    if (mode == _bunkMode) return;
+    if (Provider.of<SemesterProvider>(context, listen: false)
+        .hasSemesterEnded) {
+      return;
+    }
+    setState(() {
+      _bunkMode = mode;
+      if (mode != CalendarBunkMode.simulate) {
+        _plannedBunkKeys.clear();
+      }
+    });
+  }
+
+  void _resetPlannedBunks() {
+    if (_plannedBunkKeys.isEmpty) return;
+    setState(() {
+      _plannedBunkKeys.clear();
+    });
+  }
+
+  void _togglePlannedBunk(String key) {
+    if (Provider.of<SemesterProvider>(context, listen: false)
+        .hasSemesterEnded) {
+      return;
+    }
+    setState(() {
+      if (!_plannedBunkKeys.add(key)) {
+        _plannedBunkKeys.remove(key);
+      }
+    });
+  }
+
+  Widget _buildEmbeddedMetrics(
+    BuildContext context,
+    AttendanceEvaluation evaluation,
+  ) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final summary = evaluation.summary;
+    final hasHeld = summary.hasHeldLectures;
+    final currentText = hasHeld
+        ? 'Current: ${summary.currentPercentage.toStringAsFixed(1)}%'
+        : 'Current: —';
+    final currentColor = !hasHeld
+        ? theme.colorScheme.onSurface.withValues(alpha: 0.72)
+        : summary.atOrAboveTarget
+            ? (isDark ? const Color(0xFF81C784) : const Color(0xFF2E7D32))
+            : (isDark ? const Color(0xFFEF9A9A) : const Color(0xFFC62828));
+    final warningColor = isDark
+        ? const Color(0xFFEF9A9A)
+        : const Color(0xFFC62828);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.analytics_outlined,
+              size: rs.scale(16),
+              color: theme.colorScheme.primary,
+            ),
+            SizedBox(width: rs.width(6)),
+            Expanded(
+              child: Text(
+                'Attendance overview',
+                style: TextStyle(
+                  fontSize: rs.font(13),
+                  fontWeight: FontWeight.w800,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: rs.width(8),
+                vertical: rs.height(3),
+              ),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary
+                    .withValues(alpha: isDark ? 0.22 : 0.1),
+                borderRadius: BorderRadius.circular(rs.scale(10)),
+              ),
+              child: Text(
+                '75% goal',
+                style: TextStyle(
+                  fontSize: rs.font(10),
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: rs.height(6)),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Text(
+                currentText,
+                key: const ValueKey('calendar-current-percentage'),
+                style: TextStyle(
+                  fontSize: rs.font(20),
+                  fontWeight: FontWeight.w800,
+                  color: currentColor,
+                ),
+              ),
+            ),
+            if (hasHeld)
+              Text(
+                '${summary.held} held · ${summary.attended} attended',
+                style: TextStyle(
+                  fontSize: rs.font(10),
+                  fontWeight: FontWeight.w500,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.62),
+                ),
+              )
+            else
+              Text(
+                'No lectures yet',
+                style: TextStyle(
+                  fontSize: rs.font(11),
+                  fontWeight: FontWeight.w500,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.62),
+                ),
+              ),
+          ],
+        ),
+        SizedBox(height: rs.height(6)),
+        Wrap(
+          spacing: rs.width(6),
+          runSpacing: rs.height(6),
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _buildEmbeddedMetricPill(
+              context,
+              'H/A: ${summary.held}/${summary.attended}',
+              tooltip: 'Held / Attended lectures',
+            ),
+            _buildEmbeddedMetricPill(
+              context,
+              'R left: ${summary.remaining}',
+              tooltip: 'Remaining unmarked future lectures',
+            ),
+          ],
+        ),
+        SizedBox(height: rs.height(6)),
+        if (!summary.reachable) ...[
+          Text(
+            '75% not reachable — max ${summary.maxPercentage.toStringAsFixed(1)}%',
+            key: const ValueKey('calendar-unreachable-message'),
+            style: TextStyle(
+              fontSize: rs.font(12),
+              fontWeight: FontWeight.w800,
+              color: warningColor,
+            ),
+          ),
+          SizedBox(height: rs.height(2)),
+          Text(
+            'Contact your HOD.',
+            style: TextStyle(
+              fontSize: rs.font(12),
+              fontWeight: FontWeight.w700,
+              color: warningColor,
+            ),
+          ),
+        ] else
+          Text(
+            'Need ${summary.needed} of ${summary.remaining} to reach 75%',
+            key: const ValueKey('calendar-reachable-message'),
+            style: TextStyle(
+              fontSize: rs.font(12),
+              fontWeight: FontWeight.w600,
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.82),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildEmbeddedMetricPill(
+    BuildContext context,
+    String label, {
+    String? tooltip,
+  }) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final pill = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(8),
+        vertical: rs.height(4),
+      ),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(
+          alpha: isDark ? 0.5 : 0.55,
+        ),
+        borderRadius: BorderRadius.circular(rs.scale(10)),
+        border: Border.all(
+          color: theme.dividerColor.withValues(alpha: 0.12),
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: rs.font(11),
+          fontWeight: FontWeight.w700,
+          color: theme.colorScheme.onSurface.withValues(alpha: 0.86),
+        ),
+      ),
+    );
+    return tooltip == null ? pill : Tooltip(message: tooltip, child: pill);
+  }
+
+  Widget _buildEmbeddedModeToggles(
+    BuildContext context, {
+    bool readOnly = false,
+  }) {
+    final rs = context.rs;
+    return Row(
+      children: [
+        Expanded(
+          child: _buildEmbeddedToggleChip(
+            context,
+            mode: CalendarBunkMode.canBunk,
+            label: 'Can bunk',
+            icon: Icons.event_available_rounded,
+            color: AttendanceOverlayColors.skippable,
+            enabled: !readOnly,
+          ),
+        ),
+        SizedBox(width: rs.width(8)),
+        Expanded(
+          child: _buildEmbeddedToggleChip(
+            context,
+            mode: CalendarBunkMode.simulate,
+            label: 'Simulate bunk',
+            icon: Icons.event_busy_rounded,
+            color: AttendanceOverlayColors.plannedBunk,
+            enabled: !readOnly,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmbeddedToggleChip(
+    BuildContext context, {
+    required CalendarBunkMode mode,
+    required String label,
+    required IconData icon,
+    required Color color,
+    bool enabled = true,
+  }) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final selected = _bunkMode == mode;
+    final foreground = selected
+        ? Colors.white
+        : _overlayTextColor(context, color);
+
+    final chip = Material(
+      color: selected
+          ? color
+          : color.withValues(alpha: isDark ? 0.16 : 0.08),
+      borderRadius: BorderRadius.circular(rs.scale(12)),
+      child: InkWell(
+        key: ValueKey('calendar-toggle-${mode.name}'),
+        borderRadius: BorderRadius.circular(rs.scale(12)),
+        onTap: enabled
+            ? () => _setBunkMode(selected ? CalendarBunkMode.none : mode)
+            : null,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: rs.width(8),
+            vertical: rs.height(8),
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(rs.scale(12)),
+            border: Border.all(
+              color: color.withValues(alpha: selected ? 1 : 0.35),
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                selected ? Icons.check_circle_rounded : icon,
+                size: rs.scale(15),
+                color: foreground,
+              ),
+              SizedBox(width: rs.width(4)),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: rs.font(12),
+                    fontWeight: FontWeight.w700,
+                    color: foreground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (enabled) return chip;
+    return Tooltip(
+      message: 'Semester ended — read-only',
+      child: Opacity(opacity: 0.55, child: chip),
+    );
+  }
+
+  Widget _buildEmbeddedModeSummary(
+    BuildContext context,
+    AttendanceEvaluation evaluation,
+  ) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final smallStyle = TextStyle(
+      fontSize: rs.font(10),
+      fontWeight: FontWeight.w500,
+      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+      height: 1.3,
+    );
+
+    if (_bunkMode == CalendarBunkMode.canBunk) {
+      final plan = evaluation.canBunk;
+      final green = _overlayTextColor(
+        context,
+        AttendanceOverlayColors.skippable,
+      );
+      return Container(
+        key: const ValueKey('calendar-can-bunk-summary'),
+        padding: EdgeInsets.all(rs.scale(10)),
+        decoration: BoxDecoration(
+          color: AttendanceOverlayColors.skippable.withValues(
+            alpha: isDark ? 0.16 : 0.07,
+          ),
+          borderRadius: BorderRadius.circular(rs.scale(12)),
+          border: Border.all(
+            color: AttendanceOverlayColors.skippable.withValues(alpha: 0.35),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Can bunk plan',
+                    style: TextStyle(
+                      fontSize: rs.font(12),
+                      fontWeight: FontWeight.w800,
+                      color: green,
+                    ),
+                  ),
+                ),
+                Text(
+                  'Projected: ${plan.projectedPercentage.toStringAsFixed(1)}%',
+                  style: TextStyle(
+                    fontSize: rs.font(11),
+                    fontWeight: FontWeight.w700,
+                    color: green,
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: rs.height(5)),
+            Wrap(
+              spacing: rs.width(6),
+              runSpacing: rs.height(5),
+              children: [
+                _buildOverlayCountChip(
+                  context,
+                  'Skippable: ${plan.skippableCount}',
+                  AttendanceOverlayColors.skippable,
+                ),
+                _buildOverlayCountChip(
+                  context,
+                  'Must attend: ${plan.mustAttendCount}',
+                  AttendanceOverlayColors.mustAttend,
+                ),
+              ],
+            ),
+            SizedBox(height: rs.height(5)),
+            Text(
+              'Skippable lectures can be skipped and you would still stay at or above the 75% goal. Highlighting only — nothing is saved.',
+              style: smallStyle,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final sim = evaluation.simulation;
+    final recoveryPossible = sim.recoveryPossible;
+    final statusColor = recoveryPossible
+        ? (isDark ? const Color(0xFF81C784) : const Color(0xFF2E7D32))
+        : (isDark ? const Color(0xFFEF9A9A) : const Color(0xFFC62828));
+    final warningColor = isDark
+        ? const Color(0xFFEF9A9A)
+        : const Color(0xFFC62828);
+
+    return Container(
+      key: const ValueKey('calendar-simulate-summary'),
+      padding: EdgeInsets.all(rs.scale(10)),
+      decoration: BoxDecoration(
+        color: AttendanceOverlayColors.plannedBunk.withValues(
+          alpha: isDark ? 0.16 : 0.06,
+        ),
+        borderRadius: BorderRadius.circular(rs.scale(12)),
+        border: Border.all(
+          color: AttendanceOverlayColors.plannedBunk.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Simulated projection',
+                  style: TextStyle(
+                    fontSize: rs.font(12),
+                    fontWeight: FontWeight.w800,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              Text(
+                'Projected: ${sim.projectedPercentage.toStringAsFixed(1)}%',
+                key: const ValueKey('calendar-simulated-projection'),
+                style: TextStyle(
+                  fontSize: rs.font(12),
+                  fontWeight: FontWeight.w800,
+                  color: statusColor,
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: rs.height(5)),
+          Wrap(
+            spacing: rs.width(6),
+            runSpacing: rs.height(5),
+            children: [
+              _buildOverlayCountChip(
+                context,
+                'Projected attended/held: ${sim.projectedAttended}/${sim.projectedHeld}',
+                AttendanceOverlayColors.plannedBunk,
+              ),
+              _buildOverlayCountChip(
+                context,
+                'Planned bunks: ${sim.plannedBunkCount}',
+                AttendanceOverlayColors.plannedBunk,
+              ),
+              _buildOverlayCountChip(
+                context,
+                'Must attend: ${sim.mustAttendCount}',
+                AttendanceOverlayColors.mustAttend,
+              ),
+              _buildOverlayCountChip(
+                context,
+                'Optional: ${sim.optionalCount}',
+                AttendanceOverlayColors.optional,
+              ),
+            ],
+          ),
+          if (!recoveryPossible) ...[
+            SizedBox(height: rs.height(6)),
+            Container(
+              width: double.infinity,
+              padding: EdgeInsets.all(rs.scale(8)),
+              decoration: BoxDecoration(
+                color: const Color(0xFFC62828).withValues(
+                  alpha: isDark ? 0.22 : 0.08,
+                ),
+                borderRadius: BorderRadius.circular(rs.scale(8)),
+                border: Border.all(
+                  color: const Color(0xFFC62828).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                'Recovery impossible — even attending every remaining lecture, maximum attendance is ${sim.maxPercentage.toStringAsFixed(1)}%. Contact your HOD.',
+                key: const ValueKey('calendar-recovery-impossible'),
+                style: TextStyle(
+                  fontSize: rs.font(11),
+                  fontWeight: FontWeight.w700,
+                  color: warningColor,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ] else ...[
+            SizedBox(height: rs.height(5)),
+            Text(
+              'Recovery possible — attend every must-attend lecture to stay at or above 75%.',
+              style: TextStyle(
+                fontSize: rs.font(10),
+                fontWeight: FontWeight.w600,
+                color: statusColor,
+              ),
+            ),
+          ],
+          SizedBox(height: rs.height(4)),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Tap an unmarked future lecture below to plan a bunk. Nothing is saved.',
+                  style: smallStyle,
+                ),
+              ),
+              SizedBox(width: rs.width(4)),
+              TextButton.icon(
+                key: const ValueKey('calendar-reset-simulation'),
+                onPressed: _resetPlannedBunks,
+                icon: Icon(Icons.restart_alt_rounded, size: rs.scale(15)),
+                label: Text(
+                  'Reset',
+                  style: TextStyle(
+                    fontSize: rs.font(11),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: rs.width(8),
+                    vertical: rs.height(2),
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOverlayCountChip(
+    BuildContext context,
+    String label,
+    Color color,
+  ) {
+    final rs = context.rs;
+    final textColor = _overlayTextColor(context, color);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(6),
+        vertical: rs.height(3),
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(rs.scale(8)),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: rs.font(10),
+          fontWeight: FontWeight.w700,
+          color: textColor,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmbeddedLegend(BuildContext context) {
+    final rs = context.rs;
+    final children = <Widget>[
+      for (final status in AttendanceStatusStyles.legendStatuses)
+        _buildEmbeddedLegendDot(context, status.shortLabel, status.color),
+      if (_bunkMode == CalendarBunkMode.canBunk) ...[
+        _buildEmbeddedLegendDot(
+          context,
+          'Skippable',
+          AttendanceOverlayColors.skippable,
+        ),
+        _buildEmbeddedLegendDot(
+          context,
+          'Must attend',
+          AttendanceOverlayColors.mustAttend,
+        ),
+        _buildEmbeddedLegendDot(
+          context,
+          'Fixed',
+          AttendanceOverlayColors.fixed,
+        ),
+      ],
+      if (_bunkMode == CalendarBunkMode.simulate) ...[
+        _buildEmbeddedLegendDot(
+          context,
+          'Planned bunk',
+          AttendanceOverlayColors.plannedBunk,
+        ),
+        _buildEmbeddedLegendDot(
+          context,
+          'Must attend',
+          AttendanceOverlayColors.mustAttend,
+        ),
+        _buildEmbeddedLegendDot(
+          context,
+          'Optional',
+          AttendanceOverlayColors.optional,
+        ),
+        _buildEmbeddedLegendDot(
+          context,
+          'Fixed',
+          AttendanceOverlayColors.fixed,
+        ),
+      ],
+    ];
+    return Wrap(
+      spacing: rs.width(8),
+      runSpacing: rs.height(5),
+      children: children,
+    );
+  }
+
+  Widget _buildEmbeddedLegendDot(
+    BuildContext context,
+    String label,
+    Color color,
+  ) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: rs.scale(8),
+          height: rs.scale(8),
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        SizedBox(width: rs.width(3)),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: rs.font(10),
+            fontWeight: FontWeight.w600,
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmbeddedMonthHeader(
+    BuildContext context, {
+    required DateTime month,
+    required DateTime startMonth,
+    required DateTime endMonth,
+    required DateTime startDate,
+    required DateTime endDate,
+  }) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final atStart = _isSameMonthYear(month, startMonth);
+    final atEnd = _isSameMonthYear(month, endMonth);
+    final iconButtonStyle = IconButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      minimumSize: Size(rs.scale(34), rs.scale(34)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+
+    return Row(
+      children: [
+        IconButton(
+          key: const ValueKey('calendar-prev-month'),
+          tooltip: 'Previous month',
+          style: iconButtonStyle,
+          icon: Icon(Icons.chevron_left_rounded, size: rs.scale(22)),
+          onPressed: atStart
+              ? null
+              : () => _changeEmbeddedMonth(-1, startMonth, endMonth),
+        ),
+        Expanded(
+          child: Text(
+            '${_getMonthName(month.month)} ${month.year}',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: rs.font(15),
+              fontWeight: FontWeight.w800,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+        IconButton(
+          key: const ValueKey('calendar-next-month'),
+          tooltip: 'Next month',
+          style: iconButtonStyle,
+          icon: Icon(Icons.chevron_right_rounded, size: rs.scale(22)),
+          onPressed: atEnd
+              ? null
+              : () => _changeEmbeddedMonth(1, startMonth, endMonth),
+        ),
+        IconButton(
+          key: const ValueKey('calendar-today'),
+          tooltip: 'Go to Today',
+          style: iconButtonStyle,
+          icon: Icon(Icons.today_rounded, size: rs.scale(18)),
+          onPressed: () => _goToTodayEmbedded(startDate, endDate),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmbeddedSelectedDay(
+    BuildContext context, {
+    required Subject subject,
+    required AttendanceEvaluation evaluation,
+    required DateTime selectedDate,
+    required List<AttendanceLecture> lectures,
+    required AttendanceProvider attendanceProvider,
+    required TimeFormatProvider timeFormatProvider,
+    bool readOnly = false,
+  }) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isToday = CalendarUtils.isSameDay(selectedDate, DateTime.now());
+    final dateLabel = _formatDate(selectedDate);
+
+    return Column(
+      key: const ValueKey('calendar-selected-day'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.event_note_rounded,
+              size: rs.scale(15),
+              color: theme.colorScheme.primary,
+            ),
+            SizedBox(width: rs.width(5)),
+            Expanded(
+              child: Text(
+                isToday ? 'Today · $dateLabel' : dateLabel,
+                style: TextStyle(
+                  fontSize: rs.font(12),
+                  fontWeight: FontWeight.w800,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+            if (lectures.isNotEmpty)
+              Text(
+                '${lectures.length} lecture${lectures.length == 1 ? '' : 's'}',
+                style: TextStyle(
+                  fontSize: rs.font(10),
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.62),
+                ),
+              ),
+          ],
+        ),
+        SizedBox(height: rs.height(6)),
+        if (lectures.isEmpty)
+          Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: rs.width(10),
+              vertical: rs.height(8),
+            ),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest.withValues(
+                alpha: isDark ? 0.3 : 0.4,
+              ),
+              borderRadius: BorderRadius.circular(rs.scale(10)),
+            ),
+            child: Text(
+              'No lectures on this day.',
+              key: const ValueKey('calendar-empty-selected-day'),
+              style: TextStyle(
+                fontSize: rs.font(11),
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+              ),
+            ),
+          )
+        else
+          ...lectures.map(
+            (lecture) => _buildEmbeddedLectureRow(
+              context,
+              subject: subject,
+              lecture: lecture,
+              evaluation: evaluation,
+              attendanceProvider: attendanceProvider,
+              timeFormatProvider: timeFormatProvider,
+              readOnly: readOnly,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildEmbeddedLectureRow(
+    BuildContext context, {
+    required Subject subject,
+    required AttendanceLecture lecture,
+    required AttendanceEvaluation evaluation,
+    required AttendanceProvider attendanceProvider,
+    required TimeFormatProvider timeFormatProvider,
+    bool readOnly = false,
+  }) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final color = _embeddedLectureColor(context, lecture, evaluation, _bunkMode);
+    final timeSlot = lecture.slot;
+    final room = subject.getEffectiveRoom(timeSlot);
+    final block = subject.getEffectiveBlock(timeSlot);
+    final locSuffix = room != null && room.isNotEmpty
+        ? ' • $room${block != null && block.isNotEmpty ? ' ($block)' : ''}'
+        : '';
+    final timeText = '${timeSlot.formatTimeRange(timeFormatProvider.timeFormat)}$locSuffix';
+    final canTogglePlan = !readOnly &&
+        _bunkMode == CalendarBunkMode.simulate &&
+        lecture.isUnmarkedFuture;
+    final isPlanned = _plannedBunkKeys.contains(lecture.key);
+    final roleBadge = _embeddedRoleBadge(context, lecture, evaluation, _bunkMode);
+    final isLocked = CalendarUtils.isLockedByManualOverride(subject, lecture.date);
+    final isAutoSunday =
+        lecture.status == AttendanceStatus.sunday && !lecture.isExplicit;
+
+    return Container(
+      key: ValueKey('calendar-lecture-${lecture.key}'),
+      margin: EdgeInsets.only(bottom: rs.height(6)),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.14 : 0.06),
+        borderRadius: BorderRadius.circular(rs.scale(10)),
+        border: Border.all(
+          color: color.withValues(alpha: 0.42),
+          width: isPlanned ? 1.5 : 1,
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(rs.scale(10)),
+          onTap: canTogglePlan ? () => _togglePlannedBunk(lecture.key) : null,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: rs.width(8),
+              vertical: rs.height(7),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: rs.scale(4),
+                  height: rs.scale(36),
+                  margin: EdgeInsets.only(top: rs.height(2)),
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(rs.scale(2)),
+                  ),
+                ),
+                SizedBox(width: rs.width(7)),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.access_time_rounded,
+                            size: rs.scale(12),
+                            color: theme.colorScheme.onSurface
+                                .withValues(alpha: 0.6),
+                          ),
+                          SizedBox(width: rs.width(3)),
+                          Flexible(
+                            child: Text(
+                              timeText,
+                              style: TextStyle(
+                                fontSize: rs.font(11),
+                                fontWeight: FontWeight.w700,
+                                color: theme.colorScheme.onSurface,
+                              ),
+                            ),
+                          ),
+                          if (timeSlot.isExtra) ...[
+                            SizedBox(width: rs.width(4)),
+                            const ExtraClassBadge(),
+                          ],
+                        ],
+                      ),
+                      SizedBox(height: rs.height(5)),
+                      Wrap(
+                        spacing: rs.width(5),
+                        runSpacing: rs.height(4),
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AttendanceStatusChip(
+                            key: ValueKey('calendar-status-chip-${lecture.key}'),
+                            status: lecture.status,
+                            isAuto: isAutoSunday,
+                            enabled: !readOnly,
+                            onTap: isLocked
+                                ? () {}
+                                : () => _pickStatusForEmbeddedLecture(
+                                      context,
+                                      subject: subject,
+                                      lecture: lecture,
+                                      attendanceProvider: attendanceProvider,
+                                      timeFormatProvider: timeFormatProvider,
+                                    ),
+                          ),
+                          ?roleBadge,
+                          if (isLocked)
+                            _buildRoleBadge(
+                              context,
+                              label: 'Locked',
+                              color: AttendanceOverlayColors.fixed,
+                              icon: Icons.lock_outline,
+                            ),
+                        ],
+                      ),
+                      if (canTogglePlan) ...[
+                        SizedBox(height: rs.height(3)),
+                        Text(
+                          isPlanned
+                              ? 'Planned bunk · tap to undo'
+                              : 'Tap to plan a bunk',
+                          style: TextStyle(
+                            fontSize: rs.font(9.5),
+                            fontWeight: FontWeight.w600,
+                            color: _overlayTextColor(
+                              context,
+                              isPlanned
+                                  ? AttendanceOverlayColors.plannedBunk
+                                  : AttendanceOverlayColors.optional,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (canTogglePlan) ...[
+                  SizedBox(width: rs.width(4)),
+                  Icon(
+                    isPlanned
+                        ? Icons.check_circle_rounded
+                        : Icons.add_circle_outline_rounded,
+                    size: rs.scale(19),
+                    color: _overlayTextColor(
+                      context,
+                      isPlanned
+                          ? AttendanceOverlayColors.plannedBunk
+                          : AttendanceOverlayColors.optional,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickStatusForEmbeddedLecture(
+    BuildContext context, {
+    required Subject subject,
+    required AttendanceLecture lecture,
+    required AttendanceProvider attendanceProvider,
+    required TimeFormatProvider timeFormatProvider,
+  }) async {
+    if (Provider.of<SemesterProvider>(context, listen: false)
+        .hasSemesterEnded) {
+      return;
+    }
+    final choice = await showAttendanceStatusPicker(
+      context,
+      currentStatus: lecture.status,
+      title: subject.name,
+      subtitle:
+          '${_formatShortDate(lecture.date)} · ${lecture.slot.formatTimeRange(timeFormatProvider.timeFormat)}',
+    );
+    if (choice == null || !mounted) return;
+    await _applyStatusChoice(
+      subject: subject,
+      date: lecture.date,
+      slotKey: lecture.slotKey,
+      choice: choice,
+      attendanceProvider: attendanceProvider,
+      lectureKey: lecture.key,
+    );
+  }
+
+  Future<void> _applyStatusChoice({
+    required Subject subject,
+    required DateTime date,
+    required String slotKey,
+    required AttendanceStatusChoice choice,
+    required AttendanceProvider attendanceProvider,
+    String? lectureKey,
+  }) async {
+    if (!mounted) return;
+    if (Provider.of<SemesterProvider>(context, listen: false)
+        .hasSemesterEnded) {
+      return;
+    }
+    final normalizedDate = DateTime(date.year, date.month, date.day);
+    if (choice.isClear) {
+      await attendanceProvider.deleteRecordForSubjectOnDate(
+        subject.id,
+        normalizedDate,
+        slotKey: slotKey,
+      );
+    } else {
+      await attendanceProvider.markAttendance(
+        subject.id,
+        normalizedDate,
+        choice.status!,
+        slotKey: slotKey,
+      );
+    }
+    if (lectureKey != null) {
+      _plannedBunkKeys.remove(lectureKey);
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Widget _buildEmbeddedDayCell(
+    BuildContext context,
+    CalendarDayInfo dayInfo,
+    AttendanceEvaluation evaluation,
+    DateTime? selectedDate,
+    CalendarBunkMode bunkMode,
+    ValueChanged<DateTime>? onSelectDate,
+  ) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final date = dayInfo.date;
+    final lectures = evaluation.lecturesOn(date);
+    final isSelected =
+        selectedDate != null && CalendarUtils.isSameDay(selectedDate, date);
+    final isToday = CalendarUtils.isSameDay(date, DateTime.now());
+    final hasLectures = lectures.isNotEmpty;
+    final primary = theme.colorScheme.primary;
+    final dayNumberColor = isSelected
+        ? primary
+        : theme.colorScheme.onSurface.withValues(alpha: hasLectures ? 0.9 : 0.55);
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label:
+          '${date.day} ${_getMonthName(date.month)} ${date.year}, ${CalendarUtils.getStateLabel(dayInfo.state)}',
+      child: GestureDetector(
+        key: ValueKey('calendar-day-${AttendanceCalculator.dateKey(date)}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onSelectDate?.call(date);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: EdgeInsets.symmetric(
+            horizontal: rs.width(1.5),
+            vertical: rs.height(3),
+          ),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? primary.withValues(alpha: isDark ? 0.30 : 0.14)
+                : (hasLectures
+                    ? (isDark
+                        ? theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.32)
+                        : theme.colorScheme.surface)
+                    : Colors.transparent),
+            borderRadius: BorderRadius.circular(rs.scale(9)),
+            border: Border.all(
+              color: isSelected
+                  ? primary
+                  : isToday
+                      ? primary.withValues(alpha: 0.55)
+                      : theme.dividerColor.withValues(
+                          alpha: hasLectures ? 0.22 : 0.06,
+                        ),
+              width: isSelected ? 2 : 1,
+            ),
+          ),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${date.day}',
+                    style: TextStyle(
+                      fontSize: rs.font(11),
+                      fontWeight: isSelected || isToday
+                          ? FontWeight.w800
+                          : FontWeight.w600,
+                      color: dayNumberColor,
+                      height: 1.1,
+                    ),
+                  ),
+                  if (hasLectures) ...[
+                    SizedBox(height: rs.height(2)),
+                    for (final lecture in lectures)
+                      _buildEmbeddedCellLecture(
+                        context,
+                        lecture,
+                        evaluation,
+                        bunkMode,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmbeddedCellLecture(
+    BuildContext context,
+    AttendanceLecture lecture,
+    AttendanceEvaluation evaluation,
+    CalendarBunkMode bunkMode,
+  ) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final color = _embeddedLectureColor(context, lecture, evaluation, bunkMode);
+    final startLabel =
+        '${lecture.start.hour.toString().padLeft(2, '0')}:${lecture.start.minute.toString().padLeft(2, '0')}';
+
+    return Container(
+      key: ValueKey('calendar-cell-lecture-${lecture.key}'),
+      margin: EdgeInsets.only(top: rs.height(2)),
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(3),
+        vertical: rs.height(1.5),
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.38 : 0.16),
+        borderRadius: BorderRadius.circular(rs.scale(4)),
+        border: Border.all(color: color.withValues(alpha: 0.65), width: 0.8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: rs.scale(5),
+            height: rs.scale(5),
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          SizedBox(width: rs.width(2.5)),
+          Text(
+            startLabel,
+            style: TextStyle(
+              fontSize: rs.font(8),
+              fontWeight: FontWeight.w700,
+              color: isDark ? Colors.white : Colors.black87,
+              height: 1.0,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _embeddedLectureColor(
+    BuildContext context,
+    AttendanceLecture lecture,
+    AttendanceEvaluation evaluation,
+    CalendarBunkMode mode,
+  ) {
+    if (lecture.isExcluded) {
+      return lecture.status?.color ??
+          AttendanceStatusStyles.of(AttendanceStatus.sunday).color;
+    }
+    if (mode == CalendarBunkMode.canBunk) {
+      final role = evaluation.canBunk.roles[lecture.key];
+      switch (role) {
+        case LecturePlanRole.skippable:
+          return AttendanceOverlayColors.skippable;
+        case LecturePlanRole.mustAttend:
+          return AttendanceOverlayColors.mustAttend;
+        case LecturePlanRole.fixedPresent:
+        case LecturePlanRole.fixedAbsent:
+          return _statusOrUnmarkedColor(lecture);
+        default:
+          break;
+      }
+    } else if (mode == CalendarBunkMode.simulate) {
+      final role = evaluation.simulation.roles[lecture.key];
+      switch (role) {
+        case LectureSimulationRole.plannedBunk:
+          return AttendanceOverlayColors.plannedBunk;
+        case LectureSimulationRole.mustAttend:
+          return AttendanceOverlayColors.mustAttend;
+        case LectureSimulationRole.optional:
+          return AttendanceOverlayColors.optional;
+        case LectureSimulationRole.fixedPresent:
+        case LectureSimulationRole.fixedAbsent:
+          return _statusOrUnmarkedColor(lecture);
+        default:
+          break;
+      }
+    }
+    return _statusOrUnmarkedColor(lecture);
+  }
+
+  Color _statusOrUnmarkedColor(AttendanceLecture lecture) {
+    if (lecture.status != null) return lecture.status!.color;
+    if (lecture.isFuture) {
+      return CalendarUtils.getStateColor(DayState.futureClasses);
+    }
+    return CalendarUtils.getStateColor(DayState.classesNotMarked);
+  }
+
+  Widget? _embeddedRoleBadge(
+    BuildContext context,
+    AttendanceLecture lecture,
+    AttendanceEvaluation evaluation,
+    CalendarBunkMode mode,
+  ) {
+    if (lecture.isExcluded) return null;
+    if (mode == CalendarBunkMode.canBunk) {
+      final role = evaluation.canBunk.roles[lecture.key];
+      switch (role) {
+        case LecturePlanRole.skippable:
+          return _buildRoleBadge(
+            context,
+            label: 'Skippable',
+            color: AttendanceOverlayColors.skippable,
+            icon: Icons.event_available_rounded,
+          );
+        case LecturePlanRole.mustAttend:
+          return _buildRoleBadge(
+            context,
+            label: 'Must attend',
+            color: AttendanceOverlayColors.mustAttend,
+            icon: Icons.priority_high_rounded,
+          );
+        case LecturePlanRole.fixedPresent:
+          return _buildRoleBadge(
+            context,
+            label: 'Fixed present',
+            color: AttendanceOverlayColors.fixed,
+            icon: Icons.lock_clock_rounded,
+          );
+        case LecturePlanRole.fixedAbsent:
+          return _buildRoleBadge(
+            context,
+            label: 'Fixed absent',
+            color: AttendanceOverlayColors.fixed,
+            icon: Icons.lock_clock_rounded,
+          );
+        default:
+          return null;
+      }
+    }
+    if (mode == CalendarBunkMode.simulate) {
+      final role = evaluation.simulation.roles[lecture.key];
+      switch (role) {
+        case LectureSimulationRole.plannedBunk:
+          return _buildRoleBadge(
+            context,
+            label: 'Planned bunk',
+            color: AttendanceOverlayColors.plannedBunk,
+            icon: Icons.event_busy_rounded,
+          );
+        case LectureSimulationRole.mustAttend:
+          return _buildRoleBadge(
+            context,
+            label: 'Must attend',
+            color: AttendanceOverlayColors.mustAttend,
+            icon: Icons.priority_high_rounded,
+          );
+        case LectureSimulationRole.optional:
+          return _buildRoleBadge(
+            context,
+            label: 'Optional',
+            color: AttendanceOverlayColors.optional,
+            icon: Icons.remove_circle_outline_rounded,
+          );
+        case LectureSimulationRole.fixedPresent:
+          return _buildRoleBadge(
+            context,
+            label: 'Fixed present',
+            color: AttendanceOverlayColors.fixed,
+            icon: Icons.lock_clock_rounded,
+          );
+        case LectureSimulationRole.fixedAbsent:
+          return _buildRoleBadge(
+            context,
+            label: 'Fixed absent',
+            color: AttendanceOverlayColors.fixed,
+            icon: Icons.lock_clock_rounded,
+          );
+        default:
+          return null;
+      }
+    }
+    return null;
+  }
+
+  Widget _buildRoleBadge(
+    BuildContext context, {
+    required String label,
+    required Color color,
+    required IconData icon,
+  }) {
+    final rs = context.rs;
+    final textColor = _overlayTextColor(context, color);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(6),
+        vertical: rs.height(3),
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(rs.scale(8)),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: rs.scale(10), color: textColor),
+          SizedBox(width: rs.width(3)),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: rs.font(9.5),
+              fontWeight: FontWeight.w700,
+              color: textColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _overlayTextColor(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? Color.lerp(color, Colors.white, 0.45)! : color;
+  }
+
+  Future<void> _openRangeDialog({
+    String? initialSubjectId,
+    DateTime? initialDate,
+    bool enforceSemesterEnded = true,
+  }) async {
+    final subjectProvider = Provider.of<SubjectProvider>(context, listen: false);
+    final semesterProvider =
+        Provider.of<SemesterProvider>(context, listen: false);
+    final semester = semesterProvider.semester;
+    if (semester == null) return;
+    if (enforceSemesterEnded && semesterProvider.hasSemesterEnded) return;
+
+    final startDate = DateTime(
+      semester.startDate.year,
+      semester.startDate.month,
+      semester.startDate.day,
+    );
+    final endDate = DateTime(
+      semester.endDate.year,
+      semester.endDate.month,
+      semester.endDate.day,
+    );
+    final now = DateTime.now();
+    var initial = initialDate == null
+        ? DateTime(now.year, now.month, now.day)
+        : DateTime(initialDate.year, initialDate.month, initialDate.day);
+    if (initial.isBefore(startDate)) {
+      initial = startDate;
+    } else if (initial.isAfter(endDate)) {
+      initial = endDate;
+    }
+
+    final request = await showAttendanceRangeDialog(
+      context,
+      initialStartDate: initial,
+      initialEndDate: initial,
+      semesterStartDate: startDate,
+      semesterEndDate: endDate,
+      subjects: subjectProvider.subjects,
+      initialSubjectId: initialSubjectId,
+    );
+    if (request == null || !mounted) return;
+
+    final written = await subjectProvider.applyAttendanceStatusToRange(
+      startDate: request.startDate,
+      endDate: request.endDate,
+      status: request.status,
+      subjectId: request.subjectId,
+    );
+    if (!mounted) return;
+
+    String scopeLabel;
+    if (request.subjectId == null) {
+      scopeLabel = 'all subjects';
+    } else {
+      final scoped = subjectProvider.subjects.cast<Subject?>().firstWhere(
+            (subject) => subject?.id == request.subjectId,
+            orElse: () => null,
+          );
+      scopeLabel = scoped?.name ?? 'the selected subject';
+    }
+    final message = written == 0
+        ? 'No scheduled lectures found for $scopeLabel in that range.'
+        : 'Applied ${request.status.label} to $written lecture${written == 1 ? '' : 's'} ($scopeLabel).';
+    _showCalendarSnackBar(context, message);
+  }
+
+  void _showCalendarSnackBar(BuildContext context, String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.showReplacingSnackBar(SnackBar(content: Text(message)));
   }
 
   void _goToNextMonth(DateTime endDate) {
@@ -383,6 +2217,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
       (DayState.classesNotMarked, 'Not Marked'),
       (DayState.classesMarked, 'Mixed'),
       (DayState.holiday, 'Holiday'),
+      (DayState.preparationLeave, 'Prep Leave'),
+      (DayState.midSemesterExam, 'Mid-Sem'),
+      (DayState.endSemesterExam, 'End-Sem'),
+      (DayState.labPoeExam, 'Lab PoE'),
+      (DayState.sunday, 'Sunday'),
       (DayState.futureClasses, 'Upcoming'),
       (DayState.noClasses, 'No Classes'),
     ];
@@ -545,7 +2384,13 @@ class _CalendarScreenState extends State<CalendarScreen> {
     DateTime endDate,
     List<Subject> subjects,
     List<Attendance> attendanceRecords,
-  ) {
+    {
+    bool embedded = false,
+    DateTime? selectedDate,
+    AttendanceEvaluation? evaluation,
+    CalendarBunkMode bunkMode = CalendarBunkMode.none,
+    ValueChanged<DateTime>? onSelectDate,
+  }) {
     final rs = context.rs;
     final theme = Theme.of(context);
     final firstDayOfMonth = DateTime(month.year, month.month, 1);
@@ -576,13 +2421,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 final isWeekend = day == 'Sat' || day == 'Sun';
                 return Expanded(
                   child: Container(
-                    padding: EdgeInsets.symmetric(vertical: rs.height(6)),
+                    padding: EdgeInsets.symmetric(
+                      vertical: embedded ? rs.height(2) : rs.height(6),
+                    ),
                     child: Text(
                       day,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: rs.font(12),
+                        fontSize: rs.font(embedded ? 10 : 12),
                         color: isWeekend
                             ? theme.colorScheme.primary
                             : theme.colorScheme.onSurface.withValues(alpha: 0.6),
@@ -593,16 +2440,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
               })
               .toList(),
         ),
-        SizedBox(height: rs.height(8)),
+        SizedBox(height: embedded ? rs.height(3) : rs.height(8)),
         // Calendar grid day cells
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 7,
-            mainAxisSpacing: rs.height(8),
-            crossAxisSpacing: rs.width(8),
-            childAspectRatio: 1.0,
+            mainAxisSpacing: embedded ? rs.height(5) : rs.height(8),
+            crossAxisSpacing: embedded ? rs.width(4) : rs.width(8),
+            childAspectRatio: embedded ? 0.78 : 1.0,
           ),
           itemCount: (firstWeekday - 1) + daysInMonth,
           itemBuilder: (context, index) {
@@ -621,6 +2468,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
               plannedLeaves: _plannedLeaves,
             );
 
+            if (embedded && evaluation != null) {
+              return _buildEmbeddedDayCell(
+                context,
+                dayInfo,
+                evaluation,
+                selectedDate,
+                bunkMode,
+                onSelectDate,
+              );
+            }
             return _buildDayCell(context, dayInfo);
           },
         ),
@@ -657,6 +2514,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         : (isDark ? Colors.white12 : Colors.black12);
 
     return GestureDetector(
+      key: ValueKey('calendar-day-${AttendanceCalculator.dateKey(dayInfo.date)}'),
       onTapDown: (_) {
         HapticFeedback.vibrate();
         setState(() {
@@ -1104,9 +2962,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   children: [
                                     _buildBulkActionButton(
                                       context: context,
-                                      icon: Icons.check_circle_outline_rounded,
-                                      label: 'Present',
-                                      color: const Color(0xFF4CAF50),
+                                      icon: AttendanceStatus.attended.icon,
+                                      label: AttendanceStatus.attended.label,
+                                      color: AttendanceStatus.attended.color,
                                       onPressed: () => applyBulkStatus(
                                         AttendanceStatus.attended,
                                         'All classes marked as present',
@@ -1115,9 +2973,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                     SizedBox(width: rs.width(8)),
                                     _buildBulkActionButton(
                                       context: context,
-                                      icon: Icons.highlight_off_rounded,
+                                      icon: AttendanceStatus.absent.icon,
                                       label: 'Skip Day',
-                                      color: const Color(0xFFEF5350),
+                                      color: AttendanceStatus.absent.color,
                                       onPressed: () => applyBulkStatus(
                                         AttendanceStatus.absent,
                                         'All classes marked as absent',
@@ -1126,9 +2984,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                     SizedBox(width: rs.width(8)),
                                     _buildBulkActionButton(
                                       context: context,
-                                      icon: Icons.celebration_outlined,
-                                      label: 'Holiday',
-                                      color: const Color(0xFFAB47BC),
+                                      icon: AttendanceStatus.cancelled.icon,
+                                      label: AttendanceStatus.cancelled.label,
+                                      color: AttendanceStatus.cancelled.color,
                                       onPressed: () => applyBulkStatus(
                                         AttendanceStatus.cancelled,
                                         'Day marked as holiday',
@@ -1440,7 +3298,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
   ) {
     final rs = context.rs;
     final theme = Theme.of(context);
-    final status = attendance?.status;
+    final effectiveStatus = attendance?.status ??
+        (date.weekday == DateTime.sunday ? AttendanceStatus.sunday : null);
+    final isAutoSunday =
+        attendance == null && date.weekday == DateTime.sunday;
     final isLockedByManualOverride = _isLockedByManualOverride(subject, date);
     final overrideDate = subject.manualAttendanceOverride?.effectiveFrom;
     final timeSlot = CalendarUtils.getTimeSlotForDate(subject, date);
@@ -1572,26 +3433,19 @@ class _CalendarScreenState extends State<CalendarScreen> {
               ),
             isLockedByManualOverride
             ? _buildLockedStatusButton()
-            : _buildAttendanceStatusButton(
-                status,
-                () async {
-                  final newStatus = _getNextStatus(status);
-                  if (newStatus == null) {
-                    await attendanceProvider.deleteRecordForSubjectOnDate(
-                      subject.id,
-                      date,
-                      slotKey: slotKey,
-                    );
-                  } else {
-                    await attendanceProvider.markAttendance(
-                      subject.id,
-                      date,
-                      newStatus,
-                      slotKey: slotKey,
-                    );
-                  }
-                  setState(() {});
-                },
+            : AttendanceStatusChip(
+                key: ValueKey('calendar-status-chip-${subject.id}-${AttendanceCalculator.dateKey(date)}-$slotKey'),
+                status: effectiveStatus,
+                isAuto: isAutoSunday,
+                onTap: () => _pickStatusForFullScreenLecture(
+                  context,
+                  subject: subject,
+                  currentStatus: effectiveStatus,
+                  date: date,
+                  slotKey: slotKey,
+                  attendanceProvider: attendanceProvider,
+                  setState: setState,
+                ),
               ),
           ],
         ),
@@ -1626,77 +3480,46 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  Widget _buildAttendanceStatusButton(AttendanceStatus? status, VoidCallback onTap) {
-    final rs = context.rs;
-    Color bgColor;
-    String label;
-    IconData icon;
-
-    if (status == null) {
-      bgColor = const Color(0xFFFFA726);
-      label = 'Mark';
-      icon = Icons.help_outline_rounded;
-    } else if (status == AttendanceStatus.attended) {
-      bgColor = const Color(0xFF4CAF50);
-      label = 'Present';
-      icon = Icons.check_circle_outline_rounded;
-    } else if (status == AttendanceStatus.absent) {
-      bgColor = const Color(0xFFEF5350);
-      label = 'Absent';
-      icon = Icons.highlight_off_rounded;
-    } else {
-      bgColor = const Color(0xFFAB47BC);
-      label = 'Holiday';
-      icon = Icons.celebration_rounded;
-    }
-
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.vibrate();
-        onTap();
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: rs.insetsSymmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(rs.scale(20)),
-          boxShadow: [
-            BoxShadow(
-              color: bgColor.withValues(alpha: 0.3),
-              blurRadius: rs.scale(4),
-              offset: Offset(0, rs.scale(2)),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: rs.scale(14), color: Colors.white),
-            SizedBox(width: rs.width(4)),
-            Text(
-              label,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: rs.font(12),
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
+  /// Opens the shared status picker for a lecture in the full-screen day
+  /// sheet. Replaces the old Present -> Absent -> Holiday cycling.
+  Future<void> _pickStatusForFullScreenLecture(
+    BuildContext context, {
+    required Subject subject,
+    required AttendanceStatus? currentStatus,
+    required DateTime date,
+    required String slotKey,
+    required AttendanceProvider attendanceProvider,
+    required Function setState,
+  }) async {
+    final timeFormat =
+        Provider.of<TimeFormatProvider>(context, listen: false).timeFormat;
+    final timeSlot = CalendarUtils.getTimeSlotForDate(subject, date);
+    final choice = await showAttendanceStatusPicker(
+      context,
+      currentStatus: currentStatus,
+      title: subject.name,
+      subtitle: timeSlot == null
+          ? _formatShortDate(date)
+          : '${_formatShortDate(date)} · ${timeSlot.formatTimeRange(timeFormat)}',
     );
-  }
-
-  AttendanceStatus? _getNextStatus(AttendanceStatus? currentStatus) {
-    if (currentStatus == null) {
-      return AttendanceStatus.attended;
-    } else if (currentStatus == AttendanceStatus.attended) {
-      return AttendanceStatus.absent;
-    } else if (currentStatus == AttendanceStatus.absent) {
-      return AttendanceStatus.cancelled;
+    if (choice == null || !context.mounted) return;
+    final normalizedDate = DateTime(date.year, date.month, date.day);
+    if (choice.isClear) {
+      await attendanceProvider.deleteRecordForSubjectOnDate(
+        subject.id,
+        normalizedDate,
+        slotKey: slotKey,
+      );
     } else {
-      return null;
+      await attendanceProvider.markAttendance(
+        subject.id,
+        normalizedDate,
+        choice.status!,
+        slotKey: slotKey,
+      );
+    }
+    if (context.mounted) {
+      setState(() {});
     }
   }
 

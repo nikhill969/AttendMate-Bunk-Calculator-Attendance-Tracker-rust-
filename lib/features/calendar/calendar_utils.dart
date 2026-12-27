@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../attendance/attendance_model.dart';
+import '../attendance/attendance_status_style.dart';
 import '../planner/planned_leave_model.dart';
 import '../subject/subject_model.dart';
 
@@ -14,6 +15,11 @@ enum DayState {
   futureClasses,
   plannedLeave,
   locked,
+  preparationLeave,
+  sunday,
+  midSemesterExam,
+  endSemesterExam,
+  labPoeExam,
 }
 
 /// Class to represent the state and information of a calendar day
@@ -59,12 +65,14 @@ class CalendarUtils {
     required List<Attendance> attendanceRecords,
     Map<DateTime, List<Attendance>>? indexedRecords,
     List<PlannedLeave> plannedLeaves = const [],
+    DateTime? now,
   }) {
     // Check if the date is in the future
-    final today = DateTime.now();
+    final today = now ?? DateTime.now();
     final todayDate = DateTime(today.year, today.month, today.day);
     final normalizedDate = DateTime(date.year, date.month, date.day);
     final isFuture = normalizedDate.isAfter(todayDate);
+    final isSunday = normalizedDate.weekday == DateTime.sunday;
 
     // Get all subjects with classes on this day
     var subjectsWithClassesToday = subjects
@@ -106,29 +114,33 @@ class CalendarUtils {
 
     final attendanceRecordsToday = List<Attendance>.from(rawAttendanceToday);
 
-    // Check for planned leave auto-marking for unrecorded slots
-    for (final subject in subjectsWithClassesToday) {
-      for (final slot in subject.schedule.where((s) => s.occursOnDate(date))) {
-        final slotStart = DateTime(date.year, date.month, date.day, slot.startTime.hour, slot.startTime.minute);
-        final slotEnd = DateTime(date.year, date.month, date.day, slot.endTime.hour, slot.endTime.minute);
+    // Check for planned leave auto-marking for unrecorded slots. Sunday stays
+    // an automatic excluded day; a planned leave must not inject an absent
+    // record there.
+    if (!isSunday) {
+      for (final subject in subjectsWithClassesToday) {
+        for (final slot in subject.schedule.where((s) => s.occursOnDate(date))) {
+          final slotStart = DateTime(date.year, date.month, date.day, slot.startTime.hour, slot.startTime.minute);
+          final slotEnd = DateTime(date.year, date.month, date.day, slot.endTime.hour, slot.endTime.minute);
 
-        final isCoveredByLeave = plannedLeaves.any((leave) =>
-            (leave.affectedSubjectIds.isEmpty || leave.affectedSubjectIds.contains(subject.id)) &&
-            slotStart.isBefore(leave.endDate) &&
-            slotEnd.isAfter(leave.startDate));
+          final isCoveredByLeave = plannedLeaves.any((leave) =>
+              (leave.affectedSubjectIds.isEmpty || leave.affectedSubjectIds.contains(subject.id)) &&
+              slotStart.isBefore(leave.endDate) &&
+              slotEnd.isAfter(leave.startDate));
 
-        if (isCoveredByLeave) {
-          final hasExplicitRecord = attendanceRecordsToday.any((r) =>
-              r.subjectId == subject.id &&
-              (r.slotKey == null || r.slotKey == slot.slotKey || r.slotKey!.isEmpty));
+          if (isCoveredByLeave) {
+            final hasExplicitRecord = attendanceRecordsToday.any((r) =>
+                r.subjectId == subject.id &&
+                (r.slotKey == null || r.slotKey == slot.slotKey || r.slotKey!.isEmpty));
 
-          if (!hasExplicitRecord) {
-            attendanceRecordsToday.add(Attendance(
-              subjectId: subject.id,
-              date: date,
-              status: AttendanceStatus.absent,
-              slotKey: slot.slotKey,
-            ));
+            if (!hasExplicitRecord) {
+              attendanceRecordsToday.add(Attendance(
+                subjectId: subject.id,
+                date: date,
+                status: AttendanceStatus.absent,
+                slotKey: slot.slotKey,
+              ));
+            }
           }
         }
       }
@@ -138,6 +150,11 @@ class CalendarUtils {
     int attendedCount = 0;
     int absentCount = 0;
     int cancelledCount = 0;
+    int preparationLeaveCount = 0;
+    int sundayCount = 0;
+    int midSemesterExamCount = 0;
+    int endSemesterExamCount = 0;
+    int labPoeExamCount = 0;
     int unmarkedCount = 0;
     int leaveAbsentCount = 0;
 
@@ -146,41 +163,90 @@ class CalendarUtils {
       for (final slot in subject.schedule.where((s) => s.occursOnDate(date))) {
         if (isLocked) {
           lockedCount++;
-        } else {
-          final record = attendanceRecordsToday
-              .where((r) =>
-                  r.subjectId == subject.id &&
-                  (r.slotKey == null ||
-                      r.slotKey == slot.slotKey ||
-                      (r.slotKey?.isEmpty ?? true)))
-              .cast<Attendance?>()
-              .firstWhere((r) => r != null, orElse: () => null);
+          continue;
+        }
 
-          if (record != null) {
-            if (record.status == AttendanceStatus.attended) {
-              attendedCount++;
-            } else if (record.status == AttendanceStatus.absent) {
-              absentCount++;
-              final slotStart = DateTime(date.year, date.month, date.day, slot.startTime.hour, slot.startTime.minute);
-              final slotEnd = DateTime(date.year, date.month, date.day, slot.endTime.hour, slot.endTime.minute);
-              final isCoveredByLeave = plannedLeaves.any((leave) =>
-                  (leave.affectedSubjectIds.isEmpty || leave.affectedSubjectIds.contains(subject.id)) &&
-                  slotStart.isBefore(leave.endDate) &&
-                  slotEnd.isAfter(leave.startDate));
-              if (isCoveredByLeave) {
-                leaveAbsentCount++;
-              }
-            } else if (record.status == AttendanceStatus.cancelled) {
-              cancelledCount++;
-            }
+        final record = attendanceRecordsToday
+            .where((r) =>
+                r.subjectId == subject.id &&
+                (r.slotKey == null ||
+                    r.slotKey == slot.slotKey ||
+                    (r.slotKey?.isEmpty ?? true)))
+            .cast<Attendance?>()
+            .firstWhere((r) => r != null, orElse: () => null);
+
+        if (record == null) {
+          // Sunday is excluded automatically unless an explicit record
+          // (for example a makeup class marked Present/Absent) overrides it.
+          if (isSunday) {
+            sundayCount++;
           } else {
             unmarkedCount++;
           }
+          continue;
+        }
+
+        switch (record.status) {
+          case AttendanceStatus.attended:
+            attendedCount++;
+            break;
+          case AttendanceStatus.absent:
+          case AttendanceStatus.plannedAbsent:
+            absentCount++;
+            final slotStart = DateTime(date.year, date.month, date.day, slot.startTime.hour, slot.startTime.minute);
+            final slotEnd = DateTime(date.year, date.month, date.day, slot.endTime.hour, slot.endTime.minute);
+            final isCoveredByLeave = plannedLeaves.any((leave) =>
+                (leave.affectedSubjectIds.isEmpty || leave.affectedSubjectIds.contains(subject.id)) &&
+                slotStart.isBefore(leave.endDate) &&
+                slotEnd.isAfter(leave.startDate));
+            if (isCoveredByLeave) {
+              leaveAbsentCount++;
+            }
+            break;
+          case AttendanceStatus.cancelled:
+            cancelledCount++;
+            break;
+          case AttendanceStatus.preparationLeave:
+            preparationLeaveCount++;
+            break;
+          case AttendanceStatus.sunday:
+            sundayCount++;
+            break;
+          case AttendanceStatus.midSemesterExam:
+            midSemesterExamCount++;
+            break;
+          case AttendanceStatus.endSemesterExam:
+            endSemesterExamCount++;
+            break;
+          case AttendanceStatus.labPoeExam:
+            labPoeExamCount++;
+            break;
         }
       }
     }
 
-    final accountedCount = lockedCount + attendedCount + absentCount + cancelledCount;
+    final excludedCount = preparationLeaveCount +
+        sundayCount +
+        midSemesterExamCount +
+        endSemesterExamCount +
+        labPoeExamCount;
+    final accountedCount =
+        lockedCount + attendedCount + absentCount + cancelledCount + excludedCount;
+
+    // A day whose every lecture carries the same excluded status gets that
+    // status' own state, so it is never shown as absent, unmarked or upcoming.
+    DayState? excludedState;
+    if (preparationLeaveCount == totalClassesCount) {
+      excludedState = DayState.preparationLeave;
+    } else if (sundayCount == totalClassesCount) {
+      excludedState = DayState.sunday;
+    } else if (midSemesterExamCount == totalClassesCount) {
+      excludedState = DayState.midSemesterExam;
+    } else if (endSemesterExamCount == totalClassesCount) {
+      excludedState = DayState.endSemesterExam;
+    } else if (labPoeExamCount == totalClassesCount) {
+      excludedState = DayState.labPoeExam;
+    }
 
     DayState dayState;
 
@@ -196,10 +262,16 @@ class CalendarUtils {
           dayState = (leaveAbsentCount == totalClassesCount)
               ? DayState.plannedLeave
               : DayState.bunkedFullDay;
+        } else if (excludedState != null) {
+          dayState = excludedState;
         } else {
           dayState = DayState.classesMarked;
         }
-      } else if (attendedCount > 0 || absentCount > 0 || cancelledCount > 0) {
+      } else if (attendedCount > 0 ||
+          absentCount > 0 ||
+          cancelledCount > 0 ||
+          excludedCount > 0 ||
+          lockedCount > 0) {
         dayState = DayState.classesMarked;
       } else {
         dayState = DayState.futureClasses;
@@ -217,6 +289,8 @@ class CalendarUtils {
         dayState = (leaveAbsentCount == totalClassesCount)
             ? DayState.plannedLeave
             : DayState.bunkedFullDay;
+      } else if (excludedState != null) {
+        dayState = excludedState;
       } else {
         dayState = DayState.classesMarked;
       }
@@ -253,6 +327,16 @@ class CalendarUtils {
         return const Color(0xFFFF7043);
       case DayState.locked:
         return const Color(0xFF607D8B);
+      case DayState.preparationLeave:
+        return AttendanceStatus.preparationLeave.color;
+      case DayState.sunday:
+        return AttendanceStatus.sunday.color;
+      case DayState.midSemesterExam:
+        return AttendanceStatus.midSemesterExam.color;
+      case DayState.endSemesterExam:
+        return AttendanceStatus.endSemesterExam.color;
+      case DayState.labPoeExam:
+        return AttendanceStatus.labPoeExam.color;
     }
   }
 
@@ -277,6 +361,16 @@ class CalendarUtils {
         return Icons.event_busy_rounded;
       case DayState.locked:
         return Icons.lock_outline;
+      case DayState.preparationLeave:
+        return AttendanceStatus.preparationLeave.icon;
+      case DayState.sunday:
+        return AttendanceStatus.sunday.icon;
+      case DayState.midSemesterExam:
+        return AttendanceStatus.midSemesterExam.icon;
+      case DayState.endSemesterExam:
+        return AttendanceStatus.endSemesterExam.icon;
+      case DayState.labPoeExam:
+        return AttendanceStatus.labPoeExam.icon;
     }
   }
 
@@ -301,6 +395,38 @@ class CalendarUtils {
         return 'Planned Leave';
       case DayState.locked:
         return 'Locked';
+      case DayState.preparationLeave:
+        return AttendanceStatus.preparationLeave.label;
+      case DayState.sunday:
+        return AttendanceStatus.sunday.label;
+      case DayState.midSemesterExam:
+        return AttendanceStatus.midSemesterExam.label;
+      case DayState.endSemesterExam:
+        return AttendanceStatus.endSemesterExam.label;
+      case DayState.labPoeExam:
+        return AttendanceStatus.labPoeExam.label;
+    }
+  }
+
+  /// Maps an excluded attendance status to the day state shown when every
+  /// lecture on that day carries the status. Returns null for counting
+  /// statuses (Present / Absent / Planned Absent).
+  static DayState? dayStateForExcludedStatus(AttendanceStatus status) {
+    switch (status) {
+      case AttendanceStatus.cancelled:
+        return DayState.holiday;
+      case AttendanceStatus.preparationLeave:
+        return DayState.preparationLeave;
+      case AttendanceStatus.sunday:
+        return DayState.sunday;
+      case AttendanceStatus.midSemesterExam:
+        return DayState.midSemesterExam;
+      case AttendanceStatus.endSemesterExam:
+        return DayState.endSemesterExam;
+      case AttendanceStatus.labPoeExam:
+        return DayState.labPoeExam;
+      default:
+        return null;
     }
   }
 

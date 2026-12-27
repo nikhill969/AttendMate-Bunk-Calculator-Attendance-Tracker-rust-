@@ -10,7 +10,7 @@ import '../../utils/attendance_math.dart';
 import '../../utils/error_utils.dart';
 import '../../utils/responsive_scale.dart';
 import '../../utils/snackbar_utils.dart';
-import '../attendance/attendance_model.dart';
+import '../attendance/attendance_calculator.dart';
 import '../attendance/attendance_provider.dart';
 import '../planner/planned_leave_model.dart';
 import '../planner/projected_attendance_calculator.dart';
@@ -30,6 +30,9 @@ class SemesterScreen extends StatefulWidget {
 class _SemesterScreenState extends State<SemesterScreen> {
   final _formKey = GlobalKey<FormState>();
   final GlobalKey _setupFormKey = GlobalKey();
+  /// Fixed goal for the per-subject 75% breakdown. The overall semester
+  /// target stays configurable through [Semester.targetPercentage].
+  static const double _subjectGoalPercentage = 75.0;
   DateTime? _startDate;
   DateTime? _endDate;
   double? _targetPercentage;
@@ -441,6 +444,17 @@ class _SemesterScreenState extends State<SemesterScreen> {
     final attendanceProvider = Provider.of<AttendanceProvider>(context);
     final bool semesterEnded = semesterProvider.hasSemesterEnded;
     final semester = semesterProvider.semester!;
+    final now = DateTime.now();
+    final subjectEvaluations = _buildSubjectEvaluations(
+      subjects: subjectProvider.subjects,
+      attendanceProvider: attendanceProvider,
+      semester: semester,
+      now: now,
+    );
+    final overallSummary = AttendanceCalculator.aggregateSummaries(
+      subjectEvaluations.map((evaluation) => evaluation.summary),
+      targetPercentage: semester.targetPercentage,
+    );
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -457,6 +471,7 @@ class _SemesterScreenState extends State<SemesterScreen> {
             semesterProvider: semesterProvider,
             subjectProvider: subjectProvider,
             attendanceProvider: attendanceProvider,
+            overallSummary: overallSummary,
           ),
           SizedBox(height: rs.height(14)),
 
@@ -464,8 +479,8 @@ class _SemesterScreenState extends State<SemesterScreen> {
           _buildMetricsGrid(
             semester: semester,
             semesterProvider: semesterProvider,
-            subjectProvider: subjectProvider,
-            attendanceProvider: attendanceProvider,
+            subjectEvaluations: subjectEvaluations,
+            overallSummary: overallSummary,
           ),
           SizedBox(height: rs.height(14)),
 
@@ -529,6 +544,7 @@ class _SemesterScreenState extends State<SemesterScreen> {
     required SemesterProvider semesterProvider,
     required SubjectProvider subjectProvider,
     required AttendanceProvider attendanceProvider,
+    required AttendanceSummary overallSummary,
   }) {
     final rs = context.rs;
     final theme = Theme.of(context);
@@ -593,33 +609,12 @@ class _SemesterScreenState extends State<SemesterScreen> {
     }
 
     final targetPercentage = semester.targetPercentage;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final endDate = today.isAfter(semester.endDate) ? semester.endDate : today;
-
-    int totalClassesInSemester = 0;
-    int scheduledSoFar = 0;
-    int totalMarked = 0;
-    int totalAttended = 0;
-
-    for (final subject in subjects) {
-      final snapshot = _buildSemesterSubjectSnapshot(
-        subject: subject,
-        attendanceProvider: attendanceProvider,
-        semester: semester,
-        endDate: endDate,
-      );
-
-      totalClassesInSemester += snapshot.totalClassesInWindow;
-      scheduledSoFar += snapshot.scheduledSoFarInWindow;
-      totalMarked += snapshot.markedClasses;
-      totalAttended += snapshot.attendedClasses;
-    }
-
-    final currentPercentage = totalMarked == 0
-        ? 100.0
-        : (totalAttended / totalMarked) * 100;
-    final slackPercentage = currentPercentage - targetPercentage;
+    // All overall totals come from the shared calculator: time-of-day aware
+    // held/attended counts, unmarked past lectures counted as held, fixed
+    // future decisions and excluded statuses removed from H/A/R.
+    final currentPercentage = overallSummary.currentPercentage;
+    final slackPercentage = overallSummary.slackPercentage;
+    final hasHeldLectures = overallSummary.hasHeldLectures;
 
     final semesterProjection = ProjectedAttendanceCalculator.calculateForSemester(
       subjects: subjects,
@@ -628,14 +623,11 @@ class _SemesterScreenState extends State<SemesterScreen> {
       plannedLeaves: _plannedLeaves,
     );
 
-    int futureScheduled = totalClassesInSemester - scheduledSoFar;
-    if (futureScheduled < 0) futureScheduled = 0;
-
     // Current-state bunkable: how many classes can be safely bunked (surplus)
     // or how many classes must be attended to recover target (deficit).
     final int bunkable = AttendanceMath.calculateBunkableDeficitOrSurplus(
-      attended: totalAttended,
-      marked: totalMarked,
+      attended: overallSummary.attended,
+      marked: overallSummary.held,
       targetPercentage: targetPercentage,
     );
 
@@ -643,7 +635,11 @@ class _SemesterScreenState extends State<SemesterScreen> {
     Color statusColor;
     IconData statusIcon;
 
-    if (bunkable > 0) {
+    if (!hasHeldLectures) {
+      message = 'No lectures held yet';
+      statusColor = theme.colorScheme.primary;
+      statusIcon = Icons.hourglass_empty_rounded;
+    } else if (bunkable > 0) {
       message = 'You have a surplus of $bunkable classes over target';
       statusColor = const Color(0xFF4CAF50);
       statusIcon = Icons.check_circle_outline_rounded;
@@ -663,9 +659,12 @@ class _SemesterScreenState extends State<SemesterScreen> {
       statusIcon = Icons.warning_amber_rounded;
     }
 
-    final slackText =
-        '${slackPercentage >= 0 ? '+' : ''}${slackPercentage.toStringAsFixed(1)}%';
-    final progressRatio = (currentPercentage / 100).clamp(0.0, 1.0);
+    final slackText = hasHeldLectures
+        ? '${slackPercentage >= 0 ? '+' : ''}${slackPercentage.toStringAsFixed(1)}%'
+        : '—';
+    final progressRatio = hasHeldLectures
+        ? (currentPercentage / 100).clamp(0.0, 1.0)
+        : 0.0;
 
     return Container(
       padding: EdgeInsets.all(rs.scale(18)),
@@ -691,24 +690,31 @@ class _SemesterScreenState extends State<SemesterScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.school_rounded,
-                    color: theme.colorScheme.primary,
-                    size: rs.scale(20),
-                  ),
-                  SizedBox(width: rs.width(8)),
-                  Text(
-                    '$startDateStr  –  $endDateStr',
-                    style: TextStyle(
-                      fontSize: rs.font(12),
-                      fontWeight: FontWeight.w600,
-                      color: theme.textTheme.bodySmall?.color,
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.school_rounded,
+                      color: theme.colorScheme.primary,
+                      size: rs.scale(20),
                     ),
-                  ),
-                ],
+                    SizedBox(width: rs.width(8)),
+                    Expanded(
+                      child: Text(
+                        '$startDateStr  –  $endDateStr',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: rs.font(12),
+                          fontWeight: FontWeight.w600,
+                          color: theme.textTheme.bodySmall?.color,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              SizedBox(width: rs.width(8)),
               Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: rs.width(8),
@@ -720,7 +726,9 @@ class _SemesterScreenState extends State<SemesterScreen> {
                   border: Border.all(color: statusColor.withValues(alpha: 0.3)),
                 ),
                 child: Text(
-                  slackPercentage >= 0 ? 'On Track' : 'Below Target',
+                  !hasHeldLectures
+                      ? 'No Data'
+                      : (slackPercentage >= 0 ? 'On Track' : 'Below Target'),
                   style: TextStyle(
                     fontSize: rs.font(10),
                     fontWeight: FontWeight.bold,
@@ -738,7 +746,9 @@ class _SemesterScreenState extends State<SemesterScreen> {
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
-                '${currentPercentage.toStringAsFixed(1)}%',
+                hasHeldLectures
+                    ? '${currentPercentage.toStringAsFixed(1)}%'
+                    : '—',
                 style: TextStyle(
                   fontSize: rs.font(36),
                   fontWeight: FontWeight.bold,
@@ -747,12 +757,14 @@ class _SemesterScreenState extends State<SemesterScreen> {
                 ),
               ),
               SizedBox(width: rs.width(12)),
-              Text(
-                'Target: ${targetPercentage.toStringAsFixed(0)}%  ($slackText)',
-                style: TextStyle(
-                  fontSize: rs.font(13),
-                  fontWeight: FontWeight.w600,
-                  color: theme.textTheme.bodySmall?.color,
+              Expanded(
+                child: Text(
+                  'Target: ${targetPercentage.toStringAsFixed(0)}%  ($slackText)',
+                  style: TextStyle(
+                    fontSize: rs.font(13),
+                    fontWeight: FontWeight.w600,
+                    color: theme.textTheme.bodySmall?.color,
+                  ),
                 ),
               ),
             ],
@@ -1534,63 +1546,39 @@ class _SemesterScreenState extends State<SemesterScreen> {
   Widget _buildMetricsGrid({
     required Semester semester,
     required SemesterProvider semesterProvider,
-    required SubjectProvider subjectProvider,
-    required AttendanceProvider attendanceProvider,
+    required List<AttendanceEvaluation> subjectEvaluations,
+    required AttendanceSummary overallSummary,
   }) {
     final rs = context.rs;
     final theme = Theme.of(context);
-    final subjects = subjectProvider.subjects;
 
-    if (!semesterProvider.hasSemesterStarted || subjects.isEmpty) {
+    if (!semesterProvider.hasSemesterStarted || subjectEvaluations.isEmpty) {
       return const SizedBox.shrink();
     }
 
     final targetPercentage = semester.targetPercentage;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final endDate = today.isAfter(semester.endDate) ? semester.endDate : today;
-
-    int totalClassesInSemester = 0;
-    int scheduledSoFar = 0;
-    int totalHeld = 0;
-    int totalMarked = 0;
-    int totalAttended = 0;
-
-    for (final subject in subjects) {
-      final snapshot = _buildSemesterSubjectSnapshot(
-        subject: subject,
-        attendanceProvider: attendanceProvider,
-        semester: semester,
-        endDate: endDate,
-      );
-
-      totalClassesInSemester += snapshot.totalClassesInWindow;
-      scheduledSoFar += snapshot.scheduledSoFarInWindow;
-      totalHeld += snapshot.classesHeldSoFar;
-      totalMarked += snapshot.markedClasses;
-      totalAttended += snapshot.attendedClasses;
-    }
-
-    final bunkedSoFar = totalMarked > 0 ? (totalMarked - totalAttended) : 0;
-    final currentPercentage = totalMarked == 0
-        ? 100.0
-        : (totalAttended / totalMarked) * 100;
-    final slackPercentage = currentPercentage - targetPercentage;
-
-    int futureScheduled = totalClassesInSemester - scheduledSoFar;
-    if (futureScheduled < 0) futureScheduled = 0;
+    // Shared time-of-day aware totals. `held` already includes unmarked past
+    // lectures and fixed future Present/Absent decisions, while excluded
+    // statuses (Holiday, Preparation Leave, Sunday, exams) are not counted.
+    final totalHeld = overallSummary.held;
+    final totalAttended = overallSummary.attended;
+    final bunkedSoFar = totalHeld - totalAttended;
+    final currentPercentage = overallSummary.currentPercentage;
+    final slackPercentage = overallSummary.slackPercentage;
+    final remaining = overallSummary.remaining;
 
     // Current-state bunkable: how many classes can be safely bunked (surplus)
     // or how many classes must be attended to recover target (deficit).
     final int bunkable = AttendanceMath.calculateBunkableDeficitOrSurplus(
       attended: totalAttended,
-      marked: totalMarked,
+      marked: totalHeld,
       targetPercentage: targetPercentage,
     );
 
-
-    final slackText =
-        '${slackPercentage >= 0 ? '+' : ''}${slackPercentage.toStringAsFixed(1)}%';
+    final hasHeldLectures = overallSummary.hasHeldLectures;
+    final slackText = hasHeldLectures
+        ? '${slackPercentage >= 0 ? '+' : ''}${slackPercentage.toStringAsFixed(1)}%'
+        : '—';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1636,7 +1624,7 @@ class _SemesterScreenState extends State<SemesterScreen> {
                     SizedBox(width: spacing),
                     _buildSummaryStatTile('Bunked', bunkedSoFar.toString(), width: itemWidth, color: const Color(0xFFEF5350)),
                     SizedBox(width: spacing),
-                    _buildSummaryStatTile('Current %', '${currentPercentage.toStringAsFixed(1)}%', width: itemWidth, color: theme.colorScheme.primary),
+                    _buildSummaryStatTile('Current %', hasHeldLectures ? '${currentPercentage.toStringAsFixed(1)}%' : '—', width: itemWidth, color: theme.colorScheme.primary),
                   ],
                 ),
                 SizedBox(height: rs.height(8)),
@@ -1644,9 +1632,9 @@ class _SemesterScreenState extends State<SemesterScreen> {
                   children: [
                     _buildSummaryStatTile('Target %', '${targetPercentage.toStringAsFixed(0)}%', width: itemWidth),
                     SizedBox(width: spacing),
-                    _buildSummaryStatTile('Slack', slackText, width: itemWidth, color: slackPercentage >= 0 ? const Color(0xFF4CAF50) : const Color(0xFFEF5350)),
+                    _buildSummaryStatTile('Slack', slackText, width: itemWidth, color: hasHeldLectures ? (slackPercentage >= 0 ? const Color(0xFF4CAF50) : const Color(0xFFEF5350)) : null),
                     SizedBox(width: spacing),
-                    _buildSummaryStatTile('Remaining', futureScheduled.toString(), width: itemWidth),
+                    _buildSummaryStatTile('Remaining', remaining.toString(), width: itemWidth),
                     SizedBox(width: spacing),
                     _buildSummaryStatTile(
                       'Bunkable',
@@ -1664,7 +1652,243 @@ class _SemesterScreenState extends State<SemesterScreen> {
             );
           },
         ),
+        SizedBox(height: rs.height(12)),
+        _buildPerSubjectBreakdown(subjectEvaluations),
       ],
+    );
+  }
+
+  List<AttendanceEvaluation> _buildSubjectEvaluations({
+    required List<Subject> subjects,
+    required AttendanceProvider attendanceProvider,
+    required Semester semester,
+    required DateTime now,
+  }) {
+    return [
+      for (final subject in subjects)
+        AttendanceCalculator.evaluateSubject(
+          subject: subject,
+          attendanceRecords: attendanceProvider.attendanceRecords,
+          semester: semester,
+          now: now,
+          targetPercentage: _subjectGoalPercentage,
+        ),
+    ];
+  }
+
+  /// Per-subject 75% breakdown. Each subject is evaluated by the shared
+  /// [AttendanceCalculator] against the fixed 75% goal, independent of the
+  /// configurable overall semester target.
+  Widget _buildPerSubjectBreakdown(List<AttendanceEvaluation> evaluations) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final goalText = '${_subjectGoalPercentage.toStringAsFixed(0)}%';
+
+    return Container(
+      padding: EdgeInsets.all(rs.scale(14)),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(rs.scale(18)),
+        border: Border.all(
+          color: theme.dividerColor.withValues(alpha: 0.12),
+          width: 1.2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.track_changes_rounded,
+                size: rs.scale(18),
+                color: theme.colorScheme.primary,
+              ),
+              SizedBox(width: rs.width(8)),
+              Expanded(
+                child: Text(
+                  'Per-Subject Breakdown',
+                  style: TextStyle(
+                    fontSize: rs.font(13),
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              SizedBox(width: rs.width(8)),
+              Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: rs.width(8),
+                  vertical: rs.height(3),
+                ),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(rs.scale(10)),
+                ),
+                child: Text(
+                  '$goalText goal',
+                  style: TextStyle(
+                    fontSize: rs.font(10),
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: rs.height(6)),
+          Text(
+            'Each subject is checked against a fixed $goalText goal. Today\'s later lectures count as remaining; unmarked past lectures count as held but not attended.',
+            style: TextStyle(
+              fontSize: rs.font(11),
+              color: theme.textTheme.bodySmall?.color,
+              height: 1.35,
+            ),
+          ),
+          SizedBox(height: rs.height(10)),
+          for (var index = 0; index < evaluations.length; index++) ...[
+            if (index > 0) SizedBox(height: rs.height(8)),
+            _buildSubjectMetricCard(evaluations[index]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubjectMetricCard(AttendanceEvaluation evaluation) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    final isDarkMode = theme.brightness == Brightness.dark;
+    final summary = evaluation.summary;
+    final subject = evaluation.subject;
+    final goalText = '${_subjectGoalPercentage.toStringAsFixed(0)}%';
+
+    final currentText = summary.hasHeldLectures
+        ? 'Current: ${summary.currentPercentage.toStringAsFixed(1)}%'
+        : 'Current: —';
+
+    final Color accent;
+    if (!summary.reachable) {
+      accent = isDarkMode ? Colors.red.shade300 : Colors.red.shade700;
+    } else if (!summary.hasHeldLectures) {
+      // Nothing has been held yet: no pass/fail colour, just a neutral goal.
+      accent = theme.colorScheme.primary;
+    } else if (summary.atOrAboveTarget) {
+      accent = isDarkMode ? Colors.green.shade300 : Colors.green.shade700;
+    } else {
+      accent = isDarkMode ? Colors.orange.shade300 : Colors.orange.shade800;
+    }
+
+    final String requirementText = summary.reachable
+        ? 'Need ${summary.needed} of ${summary.remaining} to reach $goalText'
+        : '$goalText not reachable — max ${summary.maxPercentage.toStringAsFixed(1)}%';
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(10),
+        vertical: rs.height(10),
+      ),
+      decoration: BoxDecoration(
+        color: isDarkMode
+            ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3)
+            : theme.colorScheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(rs.scale(12)),
+        border: Border.all(
+          color: accent.withValues(alpha: isDarkMode ? 0.35 : 0.25),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: rs.scale(10),
+                height: rs.scale(10),
+                decoration: BoxDecoration(
+                  color: subject.color,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              SizedBox(width: rs.width(8)),
+              Expanded(
+                child: Text(
+                  subject.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: rs.font(13),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              SizedBox(width: rs.width(8)),
+              Text(
+                currentText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: rs.font(13),
+                  fontWeight: FontWeight.bold,
+                  color: accent,
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: rs.height(6)),
+          Wrap(
+            spacing: rs.width(6),
+            runSpacing: rs.height(4),
+            children: [
+              _buildSubjectCountChip('Held ${summary.held}'),
+              _buildSubjectCountChip('Attended ${summary.attended}'),
+              _buildSubjectCountChip('R left: ${summary.remaining}'),
+            ],
+          ),
+          SizedBox(height: rs.height(6)),
+          Text(
+            requirementText,
+            style: TextStyle(
+              fontSize: rs.font(12),
+              fontWeight: FontWeight.bold,
+              color: accent,
+            ),
+          ),
+          if (!summary.reachable) ...[
+            SizedBox(height: rs.height(2)),
+            Text(
+              'Contact your HOD.',
+              style: TextStyle(
+                fontSize: rs.font(11),
+                fontWeight: FontWeight.w600,
+                color: isDarkMode ? Colors.red.shade200 : Colors.red.shade800,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubjectCountChip(String label) {
+    final rs = context.rs;
+    final theme = Theme.of(context);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: rs.width(7),
+        vertical: rs.height(3),
+      ),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(rs.scale(8)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: rs.font(11),
+          fontWeight: FontWeight.w600,
+          color: theme.textTheme.bodySmall?.color,
+        ),
+      ),
     );
   }
 
@@ -2035,70 +2259,6 @@ class _SemesterScreenState extends State<SemesterScreen> {
     );
   }
 
-  _SemesterSubjectSnapshot _buildSemesterSubjectSnapshot({
-    required Subject subject,
-    required AttendanceProvider attendanceProvider,
-    required Semester semester,
-    required DateTime endDate,
-  }) {
-    final manualOverride = subject.manualAttendanceOverride;
-    DateTime countingStart =
-        manualOverride?.effectiveFrom ?? semester.startDate;
-    if (countingStart.isBefore(semester.startDate)) {
-      countingStart = semester.startDate;
-    }
-
-    final recordsForSubject = attendanceProvider.attendanceRecords.where((
-      record,
-    ) {
-      if (record.subjectId != subject.id) {
-        return false;
-      }
-      if (record.date.isAfter(endDate)) {
-        return false;
-      }
-      if (record.date.isBefore(countingStart)) {
-        return false;
-      }
-      return true;
-    }).toList();
-
-    final attendedPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.attended)
-        .length;
-    final absentPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.absent)
-        .length;
-    final cancelledPostOverride = recordsForSubject
-        .where((record) => record.status == AttendanceStatus.cancelled)
-        .length;
-
-    final scheduledSoFarInWindow = countingStart.isAfter(endDate)
-        ? 0
-        : subject.getTotalScheduledClasses(countingStart, endDate);
-    final totalClassesInWindow = countingStart.isAfter(semester.endDate)
-        ? 0
-        : subject.getTotalScheduledClasses(countingStart, semester.endDate);
-
-    int heldPostOverride = scheduledSoFarInWindow - cancelledPostOverride;
-    if (heldPostOverride < 0) {
-      heldPostOverride = 0;
-    }
-
-    final baselineHeld = manualOverride?.classesHeld ?? 0;
-    final baselineAttended = manualOverride?.classesAttended ?? 0;
-    final baselineAbsent = manualOverride?.classesAbsent ?? 0;
-
-    return _SemesterSubjectSnapshot(
-      totalClassesInWindow: totalClassesInWindow,
-      scheduledSoFarInWindow: scheduledSoFarInWindow,
-      classesHeldSoFar: baselineHeld + heldPostOverride,
-      attendedClasses: baselineAttended + attendedPostOverride,
-      absentClasses: baselineAbsent + absentPostOverride,
-      markedClasses: baselineHeld + attendedPostOverride + absentPostOverride,
-    );
-  }
-
   Widget _buildDatePickerField({
     required String title,
     required DateTime? date,
@@ -2172,22 +2332,4 @@ class _SemesterScreenState extends State<SemesterScreen> {
       ],
     );
   }
-}
-
-class _SemesterSubjectSnapshot {
-  final int totalClassesInWindow;
-  final int scheduledSoFarInWindow;
-  final int classesHeldSoFar;
-  final int attendedClasses;
-  final int absentClasses;
-  final int markedClasses;
-
-  const _SemesterSubjectSnapshot({
-    required this.totalClassesInWindow,
-    required this.scheduledSoFarInWindow,
-    required this.classesHeldSoFar,
-    required this.attendedClasses,
-    required this.absentClasses,
-    required this.markedClasses,
-  });
 }
