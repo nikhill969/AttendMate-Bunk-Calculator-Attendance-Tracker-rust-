@@ -1,10 +1,77 @@
-# AttendMate 2.4.0 — Release Notes
+# AttendMate 2.4.1 — Release Notes
 
-**Release Date:** 2026-11-08  
-**Version:** 2.4.0  
-**Build Number:** 33  
+**Release Date:** 2026-12-27  
+**Version:** 2.4.1  
+**Build Number:** 34  
 **Platform:** Android  
 **Minimum Android Version:** 7.0 (API 24)
+
+---
+
+> [!IMPORTANT]
+> **Attendance Planning Suite & Floating Dock Navigation**
+>
+> AttendMate 2.4.1 turns the Bunk Meter from a passive readout into an active planning tool, and rebuilds the primary navigation around a floating liquid-glass dock.
+> - **Shared 75% Calculator**: "Can I bunk?" and "Simulate bunk" now run on one shared, time-aware attendance engine, so every screen agrees on your numbers.
+> - **Embedded Subject Calendar**: Filter the calendar by subject and apply attendance statuses across a whole date range in one action, directly from Subjects and the Bunk Meter.
+> - **Restyled Appearance**: New liquid-glass surfaces and a floating dock with a morphing pill highlight replace the old bottom bar.
+> - **No Data Migration Needed**: Your existing subjects, schedules, and attendance history carry over untouched.
+
+---
+
+## 🚀 AttendMate 2.4.1 Update
+
+AttendMate 2.4.1 introduces a unified attendance planning suite, subject-filtered calendar editing across date ranges, a liquid-glass visual refresh, and floating dock navigation, plus the metrics on the Semester, Bunk Meter, and What-If screens now all derive from one shared evaluation engine.
+
+---
+
+## 🚀 New Features & Enhancements
+
+### 1. Shared 75% Attendance Calculator
+- **One Engine Everywhere**: Introduced `lib/features/attendance/attendance_calculator.dart`, a single time-aware evaluation engine now driving the Semester, Bunk Meter, and What-If metrics so they can no longer disagree.
+- **Can Bunk**: Tells you directly how many upcoming classes you can miss while still holding your target percentage.
+- **Simulate Bunk**: Project your percentage forward across a hypothetical run of missed classes before you commit to skipping anything.
+- **Time-Aware Metrics**: Only classes whose time has actually passed count toward your standing, so an untouched afternoon no longer drags your percentage down.
+
+### 2. Subject Calendar Embedded in Planning Screens
+- **Filter by Subject**: The full calendar is now embedded directly in the Subjects and Bunk Meter screens, pre-filtered to the subject you are looking at.
+- **Range Apply**: Select a span of dates and apply a status to every class in it at once, instead of tapping each day individually.
+- **New Attendance Statuses**: Added additional statuses with a dedicated picker (`calendar_status_picker.dart`) and consistent colour styling (`attendance_status_style.dart`) shared across every surface.
+
+### 3. Liquid Glass Surfaces & Floating Dock Navigation
+- **Floating Dock**: Replaced the conventional bottom navigation bar with a floating dock featuring a morphing pill highlight that stretches and settles as you move between sections.
+- **Centralized Themes**: Moved the app onto centralized theme tokens so light and dark palettes resolve consistently in every widget.
+- **Liquid Glass**: New reusable surface treatments (`lib/utils/liquid_glass.dart`) give the dock and cards a frosted, translucent appearance.
+
+### 4. Build Reliability
+- **Windows Kotlin Build Fix**: Added `android/gradle.properties` settings that disable the Kotlin incremental cache and run the compiler in-process, resolving the intermittent `Could not close incremental caches` failure that previously broke Windows release builds.
+
+---
+
+## 🧪 Verification
+
+- **Tests**: The release adds over 5,000 lines of unit and widget tests covering the attendance calculator, calendar range editing, status handling, liquid glass surfaces, and the embedded planning screens.
+- **Static Analysis**: `flutter analyze` reports zero errors.
+
+---
+
+## 📦 Installation
+
+1. Download `AttendMate-v2.4.1.apk` from the release assets below.
+2. Open the file on your Android device and allow installation from this source when prompted.
+3. Your existing subjects, timetables, and attendance history are preserved.
+
+---
+
+## ⚠️ Upgrade Notice
+
+This build is signed with the AttendMate release keystore. If you have an older AttendMate build signed with a different key, Android will refuse to install over it — uninstall the old app first (your data will be removed with it).
+
+---
+
+**Full changelog:** See [CHANGELOG.md](CHANGELOG.md)
+
+
 
 ---
 

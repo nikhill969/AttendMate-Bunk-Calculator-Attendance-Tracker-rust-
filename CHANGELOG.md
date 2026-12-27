@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.4.1] - 2026-12-27
+
+> [!IMPORTANT]
+> **Attendance Planning Suite & Floating Dock Navigation**
+>
+> The Bunk Meter is now an active planning tool backed by a single shared 75% attendance engine, the calendar can be filtered by subject and edited across a date range, and the bottom navigation bar has been replaced by a floating liquid-glass dock.
+
+### Added
+- **Shared 75% Attendance Calculator**:
+  - Added `lib/features/attendance/attendance_calculator.dart`, a single time-aware evaluation engine now shared by the Semester, Bunk Meter, and What-If screens.
+  - Added **Can Bunk**, reporting how many upcoming classes can be missed while still holding the target percentage.
+  - Added **Simulate Bunk**, projecting the attendance percentage across a hypothetical run of missed classes.
+  - Added `lib/utils/attendance_math.dart` helpers and `attendance_import_utils.dart` extensions backing the shared evaluation.
+- **Subject Calendar Embedded in Planning Screens**:
+  - Embedded the calendar directly in the Subjects and Bunk Meter screens, pre-filtered to the subject being viewed.
+  - Added `CalendarRangeDialog` for selecting a span of dates and applying a status to every class within it.
+  - Added `CalendarStatusPicker` and `attendance_status_style.dart` so attendance statuses render consistently across all surfaces.
+- **Liquid Glass Surfaces & Floating Dock Navigation**:
+  - Added `lib/utils/liquid_glass.dart` with reusable frosted, translucent surface treatments.
+  - Rebuilt `FloatingDockNavBar` with a morphing pill highlight that stretches and settles between sections.
+  - Centralized theme tokens so light and dark palettes resolve consistently across widgets and embedded surfaces.
+- **Build Reliability**:
+  - Added `android/gradle.properties` settings disabling the Kotlin incremental cache and running the compiler in-process, resolving the intermittent `Could not close incremental caches` failure on Windows.
+- **Tests**:
+  - Added `attendance_calculator_test.dart`, `attendance_calculator_edge_test.dart`, `attendance_range_records_test.dart`, `attendance_status_test.dart`, `bunk_meter_widget_test.dart`, `calendar_embedded_widget_test.dart`, `calendar_status_test.dart`, `liquid_glass_test.dart`, `subject_screen_calendar_widget_test.dart`, and `what_if_calculator_widget_test.dart`.
+
+### Changed
+- Refactored Semester, Bunk Meter, and What-If metrics onto the shared attendance evaluation so the screens can no longer report conflicting numbers.
+- Reworked `CalendarScreen`, `SemesterScreen`, `TodaysSchedule`, and `SubjectScreen` around the shared engine and embedded calendar.
+- Extended `AttendanceProvider`, `SubjectProvider`, and `DatabaseService` to support range-record updates and the new statuses.
+- Updated `NotificationService` and `SystemCalendarService` to follow the refactored attendance model.
+
+### Fixed
+- Fixed the Windows release build failing with `Could not close incremental caches` caused by the persistent Kotlin daemon holding file locks under `build/<module>/kotlin/`.
+
+### Notes
+- No database migration is required; existing subjects, schedules, and attendance history are preserved.
+
+---
+
 ## [2.4.0] - 2026-11-08
 
 > [!IMPORTANT]
